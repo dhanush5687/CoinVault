@@ -38,36 +38,10 @@ export const compareVersions = (v1, v2) => {
 };
 
 /**
- * Optional scraper fallback: check Google Play Store listing directly
+ * Play Store HTML scraping removed (Finding 13).
+ * Version enforcement uses Play In-App Updates API (MainActivity.kt) + server config.
  */
-export const fetchPlayStoreVersion = async (packageName) => {
-    try {
-        const url = `https://play.google.com/store/apps/details?id=${packageName}&hl=en&gl=US`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
-
-        const response = await fetch(url, {
-            signal: controller.signal,
-            headers: {
-                "User-Agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36",
-            },
-        });
-        clearTimeout(timeoutId);
-
-        if (!response.ok) return null;
-        const html = await response.text();
-
-        // Pattern matching for Play Store version string
-        const match = html.match(/\[\[\["([0-9]+\.[0-9]+(\.[0-9]+)?)"\]\]/) ||
-                      html.match(/Current Version.*?([0-9]+\.[0-9]+(\.[0-9]+)?)/i) ||
-                      html.match(/"softwareVersion":\s*"([0-9]+\.[0-9]+(\.[0-9]+)?)"/);
-
-        if (match && match[1]) {
-            return match[1];
-        }
-    } catch (_) {
-        // Fallback silently if network or Play Store blocks HTML scraping
-    }
+export const fetchPlayStoreVersion = async () => {
     return null;
 };
 

@@ -376,8 +376,6 @@ export const syncUserActivity = async () => {
       if (json && json.success) {
           ipData = {
               ip: json.ip,
-              latitude: json.latitude,
-              longitude: json.longitude,
               city: json.city,
               country: json.country || "India",
               countryCode: json.country_code || "IN"
@@ -388,8 +386,6 @@ export const syncUserActivity = async () => {
           if (json2) {
               ipData = {
                   ip: json2.ipAddress,
-                  latitude: json2.latitude,
-                  longitude: json2.longitude,
                   city: json2.cityName,
                   country: json2.countryName || "India",
                   countryCode: json2.countryCode || "IN"
@@ -408,10 +404,9 @@ export const syncUserActivity = async () => {
     const AsyncStorage = require("@react-native-async-storage/async-storage").default;
     await AsyncStorage.setItem("DETECTED_COUNTRY", detectedCountry).catch(() => {});
 
+    // Minimize location telemetry: store coarse city/country only (no GPS latitude/longitude)
     const deviceInfo = {
       ipAddress: ipData.ip || "Unknown",
-      latitude: ipData.latitude || 0,
-      longitude: ipData.longitude || 0,
       city: ipData.city || "N/A",
       country: detectedCountry,
       countryCode: isIndianCarrier ? "IN" : (ipData.countryCode || "IN"),

@@ -434,6 +434,21 @@ export default function ProfileScreen({ navigation }) {
                     </View>
                 </TouchableOpacity>
 
+                <TouchableOpacity
+                    onPress={() => {
+                        Alert.alert(
+                            "Privacy Policy & Data Safety",
+                            "CoinVault collects only the information needed to run your account and payouts:\n\n• Authentication: Phone number or email for login.\n• Payouts: UPI/PayPal ID when you request a withdrawal.\n• Device & Fraud Guard: Device identifier & approximate region for single-account anti-abuse protection.\n• Ads & Notifications: Google AdMob & Firebase Cloud Messaging tokens.\n\nYou can permanently erase your account anytime using 'Delete Account Permanently' or contact coinvault.app@gmail.com."
+                        );
+                    }}
+                    style={[styles.logout, { marginTop: 14 }]}
+                >
+                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <MaterialCommunityIcons name="shield-check-outline" size={16} color="#94a3b8" style={{ marginRight: 6 }} />
+                        <Text style={[styles.logoutText, { color: '#94a3b8', fontSize: 13 }]}>Privacy Policy & Data Safety</Text>
+                    </View>
+                </TouchableOpacity>
+
                 <Text style={styles.versionText}>App Version {VERSION_NAME}</Text>
             </View>
 
