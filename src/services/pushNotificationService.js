@@ -1,6 +1,6 @@
 import { NativeModules, PermissionsAndroid, Platform } from "react-native";
 import { getDatabase, ref, set, get, remove } from "@react-native-firebase/database";
-import { SUPABASE_URL } from "@env";
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@env";
 import { getStoredAdminSession } from "./adminSessionService";
 import { triggerInAppNotification } from "../components/InAppNotificationBanner";
 import { supabase } from "../config/supabase";
@@ -143,17 +143,27 @@ export const sendChatPushNotification = async ({
 }) => {
   if (!target || !message) return;
   try {
+    const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    const accessToken = sessionData?.session?.access_token;
+    if (!accessToken) {
+      return;
+    }
+
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), 5000) : null;
     try {
       await fetch(CHAT_PUSH_ENDPOINT, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+          ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
+        },
         ...(controller ? { signal: controller.signal } : {}),
         body: JSON.stringify({
-          target,
+          target: target === "user" ? "user" : "admin",
           userId: userId || "",
-          userName: userName || "User",
+          userName: String(userName || "User").slice(0, 40),
           message: String(message).slice(0, 200),
         }),
       });

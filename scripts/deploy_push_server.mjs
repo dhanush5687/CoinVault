@@ -17,15 +17,18 @@ const FIREBASE_RTDB_URL = "https://facevaultapp-bb50e-default-rtdb.firebaseio.co
 const DEFAULT_FCM_PROJECT_ID = "facevaultapp-bb50e";
 
 const EDGE_FUNCTION_CODE = `import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "npm:@supabase/supabase-js@2.76.1";
 
 const FIREBASE_RTDB_URL = "${FIREBASE_RTDB_URL}";
 const DEFAULT_PROJECT_ID = "${DEFAULT_FCM_PROJECT_ID}";
 
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+const cleanText = (val: unknown, maxLen: number): string =>
+  String(val || "").replace(/[\\u0000-\\u001F\\u007F]/g, " ").trim().slice(0, maxLen);
 
 const base64UrlEncode = (input: Uint8Array | string): string => {
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
@@ -135,17 +138,65 @@ Deno.serve(async (req) => {
   }
 
   try {
+    const authHeader = req.headers.get("Authorization") || "";
+    const jwt = authHeader.replace(/^Bearer\\s+/i, "").trim();
+    if (!jwt) {
+      return new Response(JSON.stringify({ error: "Missing authorization token" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    const sbAdmin = createClient(supabaseUrl, serviceKey);
+    const { data: userData, error: authErr } = await sbAdmin.auth.getUser(jwt);
+    const caller = userData?.user;
+    if (authErr || !caller?.id) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const body = await req.json();
     const target = body?.target; // "admin" | "user"
-    const userId = String(body?.userId || "").trim();
-    const userName = String(body?.userName || "User").trim();
-    const msgText = String(body?.message || "").trim();
+    const requestedUserId = cleanText(body?.userId, 64);
+    const userName = cleanText(body?.userName || caller.user_metadata?.display_name || "User", 40) || "User";
+    const msgText = cleanText(body?.message, 200);
 
-    if (!target || !msgText) {
-      return new Response(JSON.stringify({ error: "Missing target or message" }), {
+    if ((target !== "admin" && target !== "user") || !msgText) {
+      return new Response(JSON.stringify({ error: "Invalid target or empty message" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
+    }
+
+    let userId = caller.id;
+    if (target === "user") {
+      let isAdminCaller =
+        caller.app_metadata?.role === "admin" || caller.app_metadata?.is_admin === true;
+      if (!isAdminCaller) {
+        const { data: prof } = await sbAdmin
+          .from("profiles")
+          .select("is_admin")
+          .eq("id", caller.id)
+          .maybeSingle();
+        isAdminCaller = prof?.is_admin === true;
+      }
+      if (!isAdminCaller) {
+        return new Response(JSON.stringify({ error: "Admin authorization required" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!requestedUserId || !/^[0-9a-f-]{36}$/i.test(requestedUserId)) {
+        return new Response(JSON.stringify({ error: "Valid userId required for user push" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      userId = requestedUserId;
     }
 
     const tokenPath =
@@ -153,20 +204,16 @@ Deno.serve(async (req) => {
         ? "/app_config/pushTokens/admin.json"
         : \`/app_config/pushTokens/users/\${encodeURIComponent(userId)}.json\`;
 
-    if (target === "user" && !userId) {
-      return new Response(JSON.stringify({ error: "Missing userId for user push" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    const rtdbRes = await fetch(\`\${FIREBASE_RTDB_URL}\${tokenPath}\`);
+    const { accessToken, projectId } = await fetchGoogleAccessToken();
+    const rtdbRes = await fetch(\`\${FIREBASE_RTDB_URL}\${tokenPath}\`, {
+      headers: { Authorization: \`Bearer \${accessToken}\` },
+    });
     const rtdbData = rtdbRes.ok ? await rtdbRes.json() : null;
     const fcmToken = rtdbData?.token;
 
     if (!fcmToken) {
       return new Response(
-        JSON.stringify({ sent: false, reason: "Recipient has no registered FCM token yet" }),
+        JSON.stringify({ sent: false, reason: "Recipient has no registered FCM token" }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -174,7 +221,6 @@ Deno.serve(async (req) => {
     const title = target === "admin" ? \`💬 Message from \${userName}\` : "🎧 Support Team";
     const screen = target === "admin" ? "AdminChat" : "Chat";
 
-    const { accessToken, projectId } = await fetchGoogleAccessToken();
     const fcmRes = await fetch(
       \`https://fcm.googleapis.com/v1/projects/\${projectId}/messages:send\`,
       {
@@ -290,7 +336,6 @@ async function main() {
       FUNCTION_NAME,
       "--project-ref",
       projectRef,
-      "--no-verify-jwt",
       ...(yesFlag ? ["--yes"] : []),
       "--workdir",
       workdir,
