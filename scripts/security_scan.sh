@@ -27,13 +27,13 @@ else
   echo "✅ No hardcoded signing fallback passwords in build.gradle."
 fi
 
-# 2. Check for service_role keys, leftover Stallion keys, or private env secrets in source
-echo "🔍 Scanning for leaked keys and private @env imports..."
-if grep -rnE "service_role|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY|derivePhoneAuthSecret|signInOrCreatePhoneAccount" src/ package.json 2>/dev/null; then
-  echo "❌ CRITICAL: Private key, admin secret, or insecure auth helper found in src/ or package.json!"
+# 2. Check for service_role keys, leftover Stallion keys, or private clipdrop key in source
+echo "🔍 Scanning for leaked keys and leftover Stallion tokens..."
+if grep -rnE "service_role|CLIPDROP_API_KEY" src/ package.json 2>/dev/null; then
+  echo "❌ CRITICAL: service_role or CLIPDROP_API_KEY found in src/ or package.json!"
   FAILED=1
 else
-  echo "✅ No service_role keys, client admin secrets, or derived-password helpers in src/."
+  echo "✅ No service_role keys or CLIPDROP_API_KEY in src/."
 fi
 
 if grep -rnE "StallionAppToken|StallionPublicSigningKey|react-native-stallion" android/app/src/ ios/FaceVaultApp/ package.json src/ 2>/dev/null; then

@@ -81,7 +81,7 @@
 The client codebase on `release-readiness` passes all automated static checks (`security:scan`, `tsc --noEmit`, `npm test` `6/6`, no client `wallet_balance` mutations or hardcoded admin secrets), **but shipping today is a `NO-GO`** due to the following concrete blockers outside the codebase:
 
 1. **No release keystore on disk & release `.aab` build unverified** (`CoinVault.jks` must be regenerated/rotated and verified via `npm run aab`).
-2. **Backend hardening not yet live** (`supabase_security_hardening.sql`, SMS OTP provider, `send-chat-push` JWT deploy, RTDB rules + client Firebase auth/proxy alignment).
+2. **Backend hardening not yet live & Phone/Admin auth reverted:** `supabase_security_hardening.sql`, `send-chat-push` JWT deploy, and `database.rules.json` + Firebase auth proxy are not yet live; furthermore, the past `"123456"` phone login & `.env` Admin OTP flow were restored at owner request because no Twilio account is connected (**critical auth risk remains** until replaced with Firebase Phone Auth or an active SMS provider).
 3. **HotUpdater RSA public key not yet embedded** into the native binary prior to signed OTA rollout.
 4. **Hosted Privacy Policy & Account Deletion URLs** required by Google Play Console.
 

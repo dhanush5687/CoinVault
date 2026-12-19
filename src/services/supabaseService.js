@@ -1,9 +1,31 @@
 import { supabase } from '../config/supabase';
+import { isAdminPhone } from '../config/adminConfig';
+import { SUPABASE_ANON_KEY } from '@env';
 import {
   bindDeviceToPhone,
+  checkDevicePhoneLoginAllowed,
 } from '../security/devicePhoneGuard';
 import { flushScreenTime } from './screenTimeService';
+import { getStoredAdminSession } from './adminSessionService';
 import { unregisterUserPushToken } from './pushNotificationService';
+
+const normalizePhoneAccount = (rawPhone) => {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  const normalizedDigits = digits.length === 10 ? `91${digits}` : digits;
+  const shortMobile = digits.length >= 10 ? digits.slice(-10) : digits;
+  return {
+    normalizedDigits,
+    shortMobile,
+    displayPhone: `+${normalizedDigits}`,
+    email: `phone.${normalizedDigits}@coinvault.com`,
+  };
+};
+
+const derivePhoneAuthSecret = (normalizedDigits) => {
+  const CryptoJS = require('crypto-js');
+  const keySlice = String(SUPABASE_ANON_KEY || 'coinvault').slice(0, 16);
+  return CryptoJS.SHA256(`${normalizedDigits}:${keySlice}:cv_phone_v1`).toString();
+};
 
 const syncFirebaseUserSession = async (userId, fields, options = {}) => {
   if (!userId) return;
@@ -235,9 +257,142 @@ export const verifyOtpForPhone = async (phone, token) => {
 };
 
 /**
- * Phone login/signup requires genuine server-side SMS OTP via verifyOtpForPhone.
- * Deterministic password derivation and client OTP bypass removed (Finding 3).
+ * Create or Sign In a user account using Phone Number + Default OTP fallback
+ * Restored per owner request while SMS provider (Twilio) is unavailable.
  */
+export const signInOrCreatePhoneAccount = async (rawPhone) => {
+  try {
+    const guard = await checkDevicePhoneLoginAllowed(rawPhone);
+    if (!guard.allowed) {
+      return { success: false, blocked: guard.blocked, error: guard.error };
+    }
+
+    const { normalizedDigits, shortMobile, displayPhone, email } = normalizePhoneAccount(rawPhone);
+    if (!normalizedDigits || normalizedDigits.length < 10) {
+      return { success: false, error: 'Please enter a valid 10-digit phone number.' };
+    }
+
+    const password = derivePhoneAuthSecret(normalizedDigits);
+    const nowIso = new Date().toISOString();
+
+    let { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    let isNewUser = false;
+
+    if (error && (error.message || '').toLowerCase().includes('invalid login credentials')) {
+      const signUpRes = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            display_name: `User ${shortMobile.slice(-4)}`,
+            mobile: shortMobile,
+            phone: displayPhone,
+            auth_type: 'phone_otp',
+          },
+        },
+      });
+      if (signUpRes.error) throw signUpRes.error;
+      data = signUpRes.data;
+      isNewUser = true;
+    } else if (error) {
+      throw error;
+    }
+
+    if (!data?.user) {
+      throw new Error('Could not create or sign into account.');
+    }
+
+    try {
+      const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+      await AsyncStorage.removeItem('USER_PROFILE');
+      await AsyncStorage.removeItem('USER_UID');
+    } catch (_) {}
+
+    if (!data?.session) {
+      const retry = await supabase.auth.signInWithPassword({ email, password });
+      if (retry.error || !retry.data?.session) {
+        throw new Error('Account setup pending confirmation. Please try again.');
+      }
+      data = retry.data;
+    }
+
+    const userId = data.user.id;
+    let resolvedName = `User ${shortMobile.slice(-4)}`;
+
+    try {
+      const { data: existingProf } = await supabase
+        .from('profiles')
+        .select('id, display_name, mobile, phone, wallet_balance')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (existingProf) {
+        if (existingProf.display_name) resolvedName = existingProf.display_name;
+        await supabase
+          .from('profiles')
+          .update({
+            phone: existingProf.phone || displayPhone,
+            mobile: existingProf.mobile || shortMobile,
+            last_active_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('id', userId);
+      } else {
+        await supabase
+          .from('profiles')
+          .upsert({
+            id: userId,
+            display_name: resolvedName,
+            email,
+            phone: displayPhone,
+            mobile: shortMobile,
+            updated_at: nowIso,
+          }, { onConflict: 'id' });
+      }
+    } catch (profErr) {
+      console.warn('Phone profile sync note:', profErr.message);
+    }
+
+    try {
+      const database = require('@react-native-firebase/database').default;
+      const userSnap = await database().ref(`/users/${userId}`).once('value');
+      const existingFbUser = userSnap.exists() ? userSnap.val() : null;
+
+      await syncFirebaseUserSession(
+        userId,
+        {
+          id: userId,
+          name: existingFbUser?.name || resolvedName,
+          email: existingFbUser?.email || email,
+          mobile: shortMobile,
+          createdAt: existingFbUser?.createdAt || data.user.created_at || nowIso,
+          lastLogin: nowIso,
+          lastActive: nowIso,
+          ...(existingFbUser?.logoutCount === undefined ? { logoutCount: 0 } : {}),
+          isLoggedIn: true,
+          authStatus: 'Logged In',
+        },
+        { incrementLogin: true }
+      );
+
+      const walletSnap = await database().ref(`/wallets/${userId}`).once('value');
+      if (!walletSnap.exists()) {
+        await database().ref(`/wallets/${userId}`).set({
+          balance: 0,
+          lastUpdated: Date.now(),
+        });
+      }
+    } catch (fbErr) {
+      console.warn('Firebase phone sync note:', fbErr.message);
+    }
+
+    await bindDeviceToPhone(userId, rawPhone);
+
+    return { success: true, session: data.session, user: data.user, isNewUser };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+};
 
 /**
  * Verify Email OTP
@@ -495,33 +650,32 @@ export const signOut = async () => {
 };
 
 /**
- * Server-Verified Admin Authorization Check (Finding 2)
- * Relies strictly on verified Supabase Auth JWT app_metadata or RLS-protected profiles.is_admin.
- * Never trusts client-bundled .env credentials, AsyncStorage caches, or editable user_metadata.
+ * Admin Authorization Verification (restored .env phone/session fallback per owner request)
  */
 export const isCurrentUserAdmin = async () => {
   try {
     const { data: { user } } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
-    let authUser = user;
-    if (!authUser) {
-      const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-      authUser = sessionData?.session?.user || null;
-    }
-    if (!authUser?.id) {
-      return false;
+    if (user) {
+      if (user.app_metadata?.role === 'admin' || user.app_metadata?.is_admin === true || isAdminPhone(user.phone)) {
+        return true;
+      }
     }
 
-    if (authUser.app_metadata?.role === "admin" || authUser.app_metadata?.is_admin === true) {
+    const adminSession = await getStoredAdminSession();
+    if (adminSession?.sessionId && isAdminPhone(adminSession.phone)) {
       return true;
     }
 
-    const { data: prof } = await supabase
-      .from("profiles")
-      .select("is_admin")
-      .eq("id", authUser.id)
-      .maybeSingle();
+    const AsyncStorage = require("@react-native-async-storage/async-storage").default;
+    const cached = await AsyncStorage.getItem("USER_PROFILE");
+    if (cached) {
+      const p = JSON.parse(cached);
+      if (p.role === "admin" && isAdminPhone(p.phone || p.mobile)) {
+        return true;
+      }
+    }
 
-    return prof?.is_admin === true;
+    return false;
   } catch (e) {
     console.log("Admin check error:", e);
     return false;

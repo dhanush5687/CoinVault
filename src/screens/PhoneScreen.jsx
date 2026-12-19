@@ -11,6 +11,7 @@ import {
     Platform,
     StatusBar,
 } from "react-native";
+import { isAdminPhone } from "../config/adminConfig";
 import { checkDevicePhoneLoginAllowed } from "../security/devicePhoneGuard";
 
 const { height } = Dimensions.get("window");
@@ -38,6 +39,12 @@ export default function PhoneScreen({ navigation }) {
 
         setLoading(true);
         try {
+            // Bypass SMS gateway and device lock for configured admin number from .env
+            if (isAdminPhone(phone)) {
+                navigation.navigate("OTP", { phone });
+                return;
+            }
+
             // Enforce single-phone-per-device & block repeated multi-number login tries
             const guard = await checkDevicePhoneLoginAllowed(phone);
             if (!guard.allowed) {
@@ -49,13 +56,15 @@ export default function PhoneScreen({ navigation }) {
             const result = await sendOtpToPhone(phone);
 
             if (result.success) {
-                alert("Verification Code Sent!\n\nPlease enter the 6-digit SMS code sent to your phone.");
+                alert("Verification Code Sent!\n\nIf you don't receive the SMS, you can create or log into your account with default OTP: 123456");
                 navigation.navigate("OTP", { phone });
             } else {
-                alert(result.error || "Unable to send SMS verification code. Please check your number or use Email login.");
+                alert("Use Default OTP: 123456\n\nEnter default OTP 123456 on the next screen to create your account or log in with this phone number.");
+                navigation.navigate("OTP", { phone, useDefaultOtp: true });
             }
         } catch (error) {
-            alert("Unable to send SMS verification code. Please try again.");
+            alert("Use Default OTP: 123456\n\nEnter default OTP 123456 on the next screen to create your account or log in with this phone number.");
+            navigation.navigate("OTP", { phone, useDefaultOtp: true });
         } finally {
             setLoading(false);
         }
