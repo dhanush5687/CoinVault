@@ -85,8 +85,6 @@ export default function OTPScreen({ navigation, route }) {
 
       if (result && result.success) {
         alert("Code sent again!");
-      } else if (phone) {
-        alert("Use default OTP 123456 to verify and create your account.");
       } else {
         alert("Wait before resending: " + (result?.error || "Unknown error"));
         setCanResend(true);
@@ -109,7 +107,6 @@ export default function OTPScreen({ navigation, route }) {
       const {
         verifyOtpForEmail,
         verifyOtpForPhone,
-        signInOrCreatePhoneAccount,
         isCurrentUserAdmin,
       } = require("../services/supabaseService");
       let result;
@@ -125,11 +122,7 @@ export default function OTPScreen({ navigation, route }) {
           return;
         }
 
-        if (finalOtp === "123456") {
-          result = await signInOrCreatePhoneAccount(phone);
-        } else {
-          result = await verifyOtpForPhone(phone, finalOtp);
-        }
+        result = await verifyOtpForPhone(phone, finalOtp);
       }
 
       if (result && result.success) {
@@ -198,14 +191,6 @@ export default function OTPScreen({ navigation, route }) {
             Enter the 6-digit code sent to{" "}
             <Text style={{ fontWeight: "600" }}>{email || phone}</Text>
           </Text>
-
-          {phone ? (
-            <View style={styles.defaultOtpInfoBox}>
-              <Text style={styles.defaultOtpInfoText}>
-                ℹ️ Use default OTP <Text style={{ fontWeight: "800" }}>123456</Text> to create your account or log in.
-              </Text>
-            </View>
-          ) : null}
 
           {/* OTP Inputs */}
           <View style={styles.otpRow}>

@@ -31,12 +31,12 @@ fi
 
 # 3. Check for client-bundled admin secrets or hardcoded admin credentials
 echo "🔍 Verifying admin authentication configuration..."
-if grep -rnE "9963311654|8885551616|9550889000|885687|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY" src/ > /dev/null 2>&1; then
-  echo "❌ CRITICAL: Admin credential, secret env import, or hardcoded OTP/phone found in src/!"
-  grep -rnE "9963311654|8885551616|9550889000|885687|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY" src/
+if grep -rnE "9963311654|8885551616|9550889000|885687|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY|derivePhoneAuthSecret|signInOrCreatePhoneAccount|finalOtp === \"123456\"" src/ > /dev/null 2>&1; then
+  echo "❌ CRITICAL: Admin credential, secret env import, or insecure OTP/auth bypass found in src/!"
+  grep -rnE "9963311654|8885551616|9550889000|885687|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY|derivePhoneAuthSecret|signInOrCreatePhoneAccount|finalOtp === \"123456\"" src/
   FAILED=1
 else
-  echo "✅ No admin secrets, hardcoded OTPs, or private API keys bundled in src/."
+  echo "✅ No admin secrets, hardcoded OTPs, or insecure auth bypasses bundled in src/."
 fi
 
 # 4. Check for open Firebase Realtime Database rules anywhere in database.rules.json
