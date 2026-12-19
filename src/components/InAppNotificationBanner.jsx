@@ -34,6 +34,7 @@ export default function InAppNotificationBanner({ navigationRef }) {
     const translateY = useRef(new Animated.Value(-160)).current;
     const hideTimeout = useRef(null);
     const lastNotifiedTimestamp = useRef(0);
+    const lastDedupRef = useRef({ key: "", at: 0 });
 
     // Register global trigger
     useEffect(() => {
@@ -71,6 +72,12 @@ export default function InAppNotificationBanner({ navigationRef }) {
     }, [navigationRef]);
 
     const displayNotification = (title, message, onPress) => {
+        const dedupKey = `${title}::${message}`;
+        const now = Date.now();
+        if (lastDedupRef.current.key === dedupKey && now - lastDedupRef.current.at < 2500) {
+            return;
+        }
+        lastDedupRef.current = { key: dedupKey, at: now };
         if (hideTimeout.current) clearTimeout(hideTimeout.current);
 
         setNotificationData({ title, message, onPress });

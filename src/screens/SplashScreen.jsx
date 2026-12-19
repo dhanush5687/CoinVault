@@ -42,6 +42,28 @@ export default function SplashScreen({ navigation }) {
             await new Promise(r => setTimeout(r, 3000));
 
             try {
+                const { Alert } = require("react-native");
+                const {
+                    checkAdminSessionValid,
+                    clearAdminSession,
+                } = require("../services/adminSessionService");
+                const adminCheck = await checkAdminSessionValid();
+                if (adminCheck.isAdmin) {
+                    if (adminCheck.valid) {
+                        navigation.replace("AdminPanel");
+                        return;
+                    }
+                    if (adminCheck.displaced) {
+                        await clearAdminSession({ clearRemote: false });
+                        Alert.alert(
+                            "Admin Logged Out",
+                            "Another device logged in as Admin. Only one admin session is allowed at a time."
+                        );
+                        navigation.replace("Login");
+                        return;
+                    }
+                }
+
                 const { supabase } = require("../config/supabase");
                 const { data: { session }, error } = await supabase.auth.getSession();
 

@@ -17,6 +17,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { launchImageLibrary } from "react-native-image-picker";
 import database from "@react-native-firebase/database";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import { sendChatPushNotification } from "../services/pushNotificationService";
 import {
     startVoiceRecording,
     stopVoiceRecording,
@@ -104,7 +105,7 @@ export default function AdminChatScreen({ route, navigation }) {
         try {
             await database().ref(`/chats/${userId}/messages`).push(newMessage);
 
-            // Update metadata so user gets in-app notification
+            // Update metadata so user gets in-app notification & background push notification
             const summary = type === "image" ? "📷 Image" : type === "audio" ? "🎤 Voice Message" : content.trim();
             await database().ref(`/chats/${userId}/metadata`).update({
                 lastMessage: summary,
@@ -112,6 +113,13 @@ export default function AdminChatScreen({ route, navigation }) {
                 unreadByAdmin: false,
                 unreadByUser: true,
             });
+
+            sendChatPushNotification({
+                target: "user",
+                userId,
+                userName: userName || "Support",
+                message: summary,
+            }).catch(() => {});
 
             if (type === "text") setInputText("");
         } catch (error) {

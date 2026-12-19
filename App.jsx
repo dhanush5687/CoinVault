@@ -105,6 +105,7 @@ import ForceUpdateModal from "./src/components/ForceUpdateModal";
 import OnAirUpdateScreen from "./src/components/OnAirUpdateScreen";
 import { createResilientOtaResolver } from "./src/services/otaResolver";
 import { setActiveScreenName, startScreenTimeTracking } from "./src/services/screenTimeService";
+import { initPushNotifications } from "./src/services/pushNotificationService";
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
@@ -183,10 +184,14 @@ function App() {
         // Track active foreground screen time for signed-in users
         const stopScreenTime = startScreenTimeTracking();
 
+        // Register FCM push notifications (background/killed & foreground tap navigation)
+        const stopPushNotifications = initPushNotifications(navigationRef);
+
         return () => {
             subscription.remove();
             clearTimeout(reviewTimeout);
             stopScreenTime();
+            stopPushNotifications();
         };
     }, []);
 

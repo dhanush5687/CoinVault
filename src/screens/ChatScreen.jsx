@@ -19,6 +19,7 @@ import { launchImageLibrary } from "react-native-image-picker";
 import database from "@react-native-firebase/database";
 import { supabase } from "../config/supabase";
 import { markChatAsRead, getChatUserId } from "../services/chatService";
+import { registerUserPushToken, sendChatPushNotification } from "../services/pushNotificationService";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import {
     startVoiceRecording,
@@ -75,6 +76,7 @@ export default function ChatScreen({ navigation }) {
                 return;
             }
             setUserId(currentId);
+            registerUserPushToken(currentId).catch(() => {});
 
             const chatRef = database().ref(`/chats/${currentId}/messages`);
 
@@ -129,12 +131,25 @@ export default function ChatScreen({ navigation }) {
 
             // Update last message and status for admin view
             const summary = type === "image" ? "📷 Image" : type === "audio" ? "🎤 Voice Message" : content.trim();
+            let senderName = "User";
+            try {
+                const { data: authData } = await supabase.auth.getUser();
+                senderName = authData?.user?.user_metadata?.display_name || authData?.user?.email || authData?.user?.phone || "User";
+            } catch (_) {}
+
             await database().ref(`/chats/${userId}/metadata`).update({
                 lastMessage: summary,
                 lastTimestamp: Date.now(),
                 unreadByAdmin: true,
-                userName: (await supabase.auth.getUser()).data.user?.email || "User",
+                userName: senderName,
             });
+
+            sendChatPushNotification({
+                target: "admin",
+                userId,
+                userName: senderName,
+                message: summary,
+            }).catch(() => {});
 
             if (type === "text") setInputText("");
         } catch (error) {

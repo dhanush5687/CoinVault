@@ -19,6 +19,11 @@
 
 # Firebase
 -keep class com.google.firebase.** { *; }
+-keep class io.invertase.firebase.** { *; }
+
+# Google Play In-App Updates
+-keep class com.google.android.play.core.** { *; }
+-dontwarn com.google.android.play.core.**
 
 # React Native
 -keep class com.facebook.react.bridge.CatalystInstanceImpl { *; }

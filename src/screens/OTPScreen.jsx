@@ -21,6 +21,8 @@ import {
   checkDevicePhoneLoginAllowed,
   recordFailedPhoneAttempt,
 } from "../security/devicePhoneGuard";
+import { claimAdminSession } from "../services/adminSessionService";
+import { registerAdminPushToken, registerUserPushToken } from "../services/pushNotificationService";
 
 const { height } = Dimensions.get("window");
 
@@ -157,6 +159,14 @@ export default function OTPScreen({ navigation, route }) {
           await AsyncStorage.setItem("USER_UID", adminProfile.id);
         }
 
+        const adminSession = await claimAdminSession({
+          adminId: adminProfile.id,
+          phone: adminPhone,
+          email: primaryEmail,
+          name: displayName,
+        });
+        registerAdminPushToken(adminSession.sessionId).catch(() => {});
+
         navigation.reset({
           index: 0,
           routes: [{ name: "AdminPanel" }],
@@ -197,11 +207,21 @@ export default function OTPScreen({ navigation, route }) {
         const isPhoneAdmin = Boolean(!email && phone && isAdminPhone(phone));
         const isAdmin = isPhoneAdmin ? await isCurrentUserAdmin().catch(() => false) : false;
         if (isAdmin) {
+          const adminSession = await claimAdminSession({
+            adminId: result?.user?.id || "",
+            phone,
+            email: result?.user?.email || "",
+            name: getAdminConfig().name,
+          });
+          registerAdminPushToken(adminSession.sessionId).catch(() => {});
           navigation.reset({
             index: 0,
             routes: [{ name: "AdminPanel" }],
           });
         } else {
+          if (result?.user?.id) {
+            registerUserPushToken(result.user.id).catch(() => {});
+          }
           navigation.reset({
             index: 0,
             routes: [{ name: "MainTabs" }],

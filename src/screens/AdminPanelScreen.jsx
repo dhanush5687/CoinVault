@@ -31,6 +31,11 @@ import {
 } from "../services/gameService";
 import { formatScreenTime, getLocalDateKey } from "../services/screenTimeService";
 import {
+    clearAdminSession,
+    subscribeAdminSessionDisplacement,
+} from "../services/adminSessionService";
+import { registerAdminPushToken } from "../services/pushNotificationService";
+import {
     getInstalledVersionInfo,
     getAppVersionConfig,
     saveAppVersionConfig,
@@ -281,6 +286,30 @@ export default function AdminPanelScreen({ navigation }) {
             }
         };
         verifyAdmin();
+        registerAdminPushToken().catch(() => {});
+
+        let forcedOut = false;
+        const unsubscribeAdminDisplacement = subscribeAdminSessionDisplacement(async () => {
+            if (!isMounted || forcedOut) return;
+            forcedOut = true;
+            await clearAdminSession({ clearRemote: false });
+            await signOut().catch(() => {});
+            Alert.alert(
+                "Logged Out",
+                "Another device just signed in to Admin. Only one Admin device can stay logged in at a time.",
+                [
+                    {
+                        text: "OK",
+                        onPress: () =>
+                            navigation.reset({
+                                index: 0,
+                                routes: [{ name: "Login" }],
+                            }),
+                    },
+                ],
+                { cancelable: false }
+            );
+        });
         database().ref("/users").once("value").then((snap) => {
             if (!isMounted || !snap.exists()) return;
             const usersVal = snap.val() || {};
@@ -307,7 +336,10 @@ export default function AdminPanelScreen({ navigation }) {
                 totalLogouts: prev.total === 0 ? totalLogouts : prev.totalLogouts,
             }));
         }).catch(() => {});
-        return () => { isMounted = false; };
+        return () => {
+            isMounted = false;
+            unsubscribeAdminDisplacement();
+        };
     }, []);
 
     useEffect(() => {
@@ -338,7 +370,9 @@ export default function AdminPanelScreen({ navigation }) {
                     {
                         text: "Logout",
                         style: "destructive",
-                        onPress: () => {
+                        onPress: async () => {
+                            await clearAdminSession({ clearRemote: true });
+                            await signOut().catch(() => {});
                             navigation.reset({
                                 index: 0,
                                 routes: [{ name: "Login" }],
@@ -2579,12 +2613,8 @@ export default function AdminPanelScreen({ navigation }) {
                 <TouchableOpacity
                     style={styles.logoutBtn}
                     onPress={async () => {
+                        await clearAdminSession({ clearRemote: true });
                         await signOut().catch(() => {});
-                        try {
-                            const AsyncStorage = require("@react-native-async-storage/async-storage").default;
-                            await AsyncStorage.removeItem("USER_PROFILE");
-                            await AsyncStorage.removeItem("USER_UID");
-                        } catch (_) {}
                         navigation.reset({ index: 0, routes: [{ name: "Login" }] });
                     }}
                     activeOpacity={0.7}

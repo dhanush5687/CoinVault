@@ -6,6 +6,8 @@ import {
   checkDevicePhoneLoginAllowed,
 } from '../security/devicePhoneGuard';
 import { flushScreenTime } from './screenTimeService';
+import { getStoredAdminSession } from './adminSessionService';
+import { unregisterUserPushToken } from './pushNotificationService';
 
 const normalizePhoneAccount = (rawPhone) => {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -636,6 +638,7 @@ export const signOut = async () => {
     await flushScreenTime({ resetSession: true });
     const { data: { user } } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
     if (user?.id) {
+      await unregisterUserPushToken(user.id).catch(() => {});
       const nowIso = new Date().toISOString();
       await syncFirebaseUserSession(
         user.id,
@@ -665,6 +668,11 @@ export const isCurrentUserAdmin = async () => {
     if (user) {
       // Strictly allow admin only when the signed-in phone matches .env ADMIN_PHONES
       return isAdminPhone(user.phone);
+    }
+
+    const adminSession = await getStoredAdminSession();
+    if (adminSession?.sessionId && isAdminPhone(adminSession.phone)) {
+      return true;
     }
 
     const AsyncStorage = require("@react-native-async-storage/async-storage").default;
