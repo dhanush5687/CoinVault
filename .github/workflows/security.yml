@@ -1,0 +1,39 @@
+name: Security & Test Guard
+
+on:
+  push:
+    branches: [main, security-hardening]
+  pull_request:
+    branches: [main]
+
+jobs:
+  security-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret Scan (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies cleanly
+        run: npm ci --ignore-scripts
+
+      - name: Run Automated Security Guard
+        run: npm run security:scan
+
+      - name: Audit Production Dependencies (Critical Gate)
+        run: npm audit --omit=dev --audit-level=critical
+
+      - name: Run Jest Unit & Security Tests
+        run: npm test -- --watchman=false --watchAll=false
