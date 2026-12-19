@@ -16,6 +16,8 @@ let showTimeoutId = null;
 let retryAttempts = 0;
 let retryTimeoutId = null;
 
+export const isInterstitialLoaded = () => Boolean(isLoaded && interstitialAd);
+
 export const loadInterstitialAd = () => {
     if (isLoading || isLoaded) return;
 
@@ -49,10 +51,10 @@ export const loadInterstitialAd = () => {
             isLoading = false;
             interstitialAd = null;
             retryAttempts = 0;
-            // Preload next live ad after a brief pause
+            // Preload next live ad quickly so back-to-back screens stay ready
             setTimeout(() => {
                 loadInterstitialAd();
-            }, 3000);
+            }, 500);
         });
 
         interstitialAd.addAdEventListener(AdEventType.ERROR, (err) => {
@@ -66,7 +68,7 @@ export const loadInterstitialAd = () => {
                 if (pendingOnClosed) {
                     const cb = pendingOnClosed;
                     pendingOnClosed = null;
-                    cb();
+                    cb(false);
                 }
             }
 
@@ -93,7 +95,7 @@ export const loadInterstitialAd = () => {
             if (pendingOnClosed) {
                 const cb = pendingOnClosed;
                 pendingOnClosed = null;
-                cb();
+                cb(false);
             }
         }
     }
@@ -101,7 +103,7 @@ export const loadInterstitialAd = () => {
 
 const showLoadedAd = (onClosed) => {
     if (!interstitialAd || !isLoaded) {
-        if (onClosed) onClosed();
+        if (onClosed) onClosed(false);
         return;
     }
 
@@ -109,26 +111,27 @@ const showLoadedAd = (onClosed) => {
         if (onClosed) {
             const closeListener = interstitialAd.addAdEventListener(AdEventType.CLOSED, () => {
                 closeListener();
-                onClosed();
+                onClosed(true);
             });
         }
         interstitialAd.show().catch(e => {
             console.log("❌ AdMob: Interstitial Show Error:", e.message);
             isLoaded = false;
             interstitialAd = null;
-            if (onClosed) onClosed();
+            if (onClosed) onClosed(false);
             loadInterstitialAd();
         });
     } catch (e) {
         console.log("❌ AdMob: Interstitial Show Catch:", e.message);
         isLoaded = false;
         interstitialAd = null;
-        if (onClosed) onClosed();
+        if (onClosed) onClosed(false);
         loadInterstitialAd();
     }
 };
 
 export const showInterstitialAd = (onClosed) => {
+    retryAttempts = 0;
     if (isLoaded && interstitialAd) {
         showLoadedAd(onClosed);
     } else {
@@ -145,7 +148,7 @@ export const showInterstitialAd = (onClosed) => {
                 if (pendingOnClosed) {
                     const cb = pendingOnClosed;
                     pendingOnClosed = null;
-                    cb();
+                    cb(false);
                 }
             }
         }, 4500);

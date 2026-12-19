@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
     View,
     Text,
@@ -18,11 +18,12 @@ import { BannerAd, BannerAdSize } from "react-native-google-mobile-ads";
 import { ADMOB_BANNER_ID } from "@env";
 import AdmobBannerCard from "../components/AdmobBannerCard";
 import { supabase } from "../config/supabase";
-import { showInterstitialAd, loadInterstitialAd } from "../ads/InterstitialAdManager";
+import { preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
 import { fakeBack } from "../components/FackBack";
 import { getQuizConfig, fetchQuestionsFromApi, fetchOpenTdbQuestions } from "../services/quizService";
 
 const { width } = Dimensions.get("window");
+const QUIZ_QUESTION_COUNT = 20;
 
 /* ================= QUIZ DATA BY CATEGORY ================= */
 export const QUIZ_CATEGORIES = [
@@ -32,7 +33,7 @@ export const QUIZ_CATEGORIES = [
         shortTitle: "Genetics",
         icon: "dna",
         color: "#3b82f6",
-        rewardPerQ: 1,
+        rewardPerQ: 2,
         penaltyPerQ: 1,
         stars: 5,
         badge: "POPULAR",
@@ -82,7 +83,7 @@ export const QUIZ_CATEGORIES = [
         shortTitle: "Anatomy",
         icon: "heart-pulse",
         color: "#ec4899",
-        rewardPerQ: 1,
+        rewardPerQ: 2,
         penaltyPerQ: 1,
         stars: 5,
         badge: "HOT",
@@ -132,7 +133,7 @@ export const QUIZ_CATEGORIES = [
         shortTitle: "Cell Bio",
         icon: "microscope",
         color: "#8b5cf6",
-        rewardPerQ: 1,
+        rewardPerQ: 2,
         penaltyPerQ: 1,
         stars: 4.5,
         badge: "FEATURED",
@@ -182,7 +183,7 @@ export const QUIZ_CATEGORIES = [
         shortTitle: "Botany",
         icon: "leaf",
         color: "#10b981",
-        rewardPerQ: 1,
+        rewardPerQ: 2,
         penaltyPerQ: 1,
         stars: 4.5,
         badge: "NATURE",
@@ -232,7 +233,7 @@ export const QUIZ_CATEGORIES = [
         shortTitle: "Zoology",
         icon: "paw",
         color: "#f59e0b",
-        rewardPerQ: 1,
+        rewardPerQ: 2,
         penaltyPerQ: 1,
         stars: 5,
         badge: "WILD",
@@ -282,7 +283,7 @@ export const QUIZ_CATEGORIES = [
         shortTitle: "Ecology",
         icon: "earth",
         color: "#06b6d4",
-        rewardPerQ: 1,
+        rewardPerQ: 2,
         penaltyPerQ: 1,
         stars: 5,
         badge: "ECO",
@@ -345,32 +346,52 @@ export default function QuizScreen({ navigation, route }) {
     const [showResultModal, setShowResultModal] = useState(false);
 
     // Admin Controlled Settings State
-    const [rewardPoints, setRewardPoints] = useState(1);
+    const [rewardPoints, setRewardPoints] = useState(2);
     const [penaltyPoints, setPenaltyPoints] = useState(1);
     const [apiQuestions, setApiQuestions] = useState(null);
     const [isUsingApi, setIsUsingApi] = useState(false);
     const [isLoadingApi, setIsLoadingApi] = useState(false);
 
-    // ⏱️ 35 Seconds Timer State
+    // ⏱️ 35 Seconds Timer & 5-Attempt Ad Counter
     const [timeLeft, setTimeLeft] = useState(35);
     const timerRef = useRef(null);
     const timerAnim = useRef(new Animated.Value(1)).current;
+    const quizAttemptCountRef = useRef(0);
+    const lastAdAttemptRef = useRef(0);
 
     // Animations
     const progressAnim = useRef(new Animated.Value(0)).current;
     const optionScaleAnim = useRef(new Animated.Value(1)).current;
 
-    // Current category & questions (uses API questions if enabled and valid, else defaults)
+    // Current category & 20-question list (API questions first if enabled, topped up cleanly to 20)
     const currentCategory = QUIZ_CATEGORIES.find((c) => c.id === selectedCategoryId) || QUIZ_CATEGORIES[0];
-    const activeQuestions = (isUsingApi && apiQuestions && apiQuestions.length > 0)
-        ? apiQuestions
-        : currentCategory.questions;
+    const activeQuestions = useMemo(() => {
+        const primary = (isUsingApi && apiQuestions && apiQuestions.length > 0)
+            ? apiQuestions
+            : currentCategory.questions;
+        const result = [...primary];
+        if (result.length < QUIZ_QUESTION_COUNT) {
+            const seenQuestions = new Set(result.map((q) => String(q.question || "").trim().toLowerCase()));
+            for (const cat of QUIZ_CATEGORIES) {
+                for (const q of cat.questions) {
+                    const key = String(q.question || "").trim().toLowerCase();
+                    if (!seenQuestions.has(key)) {
+                        seenQuestions.add(key);
+                        result.push(q);
+                        if (result.length >= QUIZ_QUESTION_COUNT) break;
+                    }
+                }
+                if (result.length >= QUIZ_QUESTION_COUNT) break;
+            }
+        }
+        return result.slice(0, QUIZ_QUESTION_COUNT);
+    }, [isUsingApi, apiQuestions, currentCategory]);
     const currentQuestion = activeQuestions[currentQuestionIndex] || activeQuestions[0] || currentCategory.questions[0];
 
-    // Load Wallet Balance, Preload Interstitial Ad, and Load OpenTDB Trivia Questions
+    // Load Wallet Balance, Preload Rewarded Ad, and Load OpenTDB Trivia Questions
     useEffect(() => {
         fetchWalletBalance();
-        loadInterstitialAd();
+        preloadRewardedAds();
         loadOpenTdbAndAdminConfig();
 
         // Realtime Firebase Listener for Admin changes
@@ -391,10 +412,24 @@ export default function QuizScreen({ navigation, route }) {
     const loadOpenTdbAndAdminConfig = async () => {
         setIsLoadingApi(true);
         try {
-            // 🌐 Fetch live questions from Open Trivia DB (https://opentdb.com/api_config.php)
-            const opentdbQ = await fetchOpenTdbQuestions(selectedCategoryId, 10);
+            // 🌐 Fetch 20 live questions from Open Trivia DB (https://opentdb.com/api_config.php)
+            let opentdbQ = await fetchOpenTdbQuestions(selectedCategoryId, QUIZ_QUESTION_COUNT);
+            if (opentdbQ && opentdbQ.length > 0 && opentdbQ.length < QUIZ_QUESTION_COUNT) {
+                const extraQ = await fetchOpenTdbQuestions("all", QUIZ_QUESTION_COUNT);
+                if (extraQ && extraQ.length > 0) {
+                    const seen = new Set(opentdbQ.map((q) => String(q.question || "").trim().toLowerCase()));
+                    for (const q of extraQ) {
+                        const key = String(q.question || "").trim().toLowerCase();
+                        if (!seen.has(key)) {
+                            seen.add(key);
+                            opentdbQ.push(q);
+                            if (opentdbQ.length >= QUIZ_QUESTION_COUNT) break;
+                        }
+                    }
+                }
+            }
             if (opentdbQ && opentdbQ.length > 0) {
-                setApiQuestions(opentdbQ);
+                setApiQuestions(opentdbQ.slice(0, QUIZ_QUESTION_COUNT));
                 setIsUsingApi(true);
             } else {
                 setIsUsingApi(false);
@@ -416,7 +451,7 @@ export default function QuizScreen({ navigation, route }) {
 
     const applyAdminConfig = async (config) => {
         if (!config) return;
-        setRewardPoints(typeof config.rewardPoints === "number" ? config.rewardPoints : 1);
+        setRewardPoints(typeof config.rewardPoints === "number" ? config.rewardPoints : 2);
         setPenaltyPoints(typeof config.penaltyPoints === "number" ? config.penaltyPoints : 1);
 
         if (config.useApi && config.apiUrl && config.apiUrl.trim()) {
@@ -470,7 +505,7 @@ export default function QuizScreen({ navigation, route }) {
 
         // 🔥 IMPORTANT: "if user no answer no coins negative"
         // No negative points are applied! Balance remains unchanged.
-        loadInterstitialAd();
+        preloadRewardedAds();
     };
 
     // Update Progress Bar
@@ -527,11 +562,20 @@ export default function QuizScreen({ navigation, route }) {
             }
 
             // 🛡️ Atomic Points Adjustment (F-05)
+            const categoryLabel = currentCategory?.shortTitle || "Quiz";
             let newBal = currentBal;
+            let txAlreadyLogged = false;
             if (pointsChange > 0) {
                 const { atomicRewardCoins } = require("../services/supabaseService");
-                const rewardRes = await atomicRewardCoins(pointsChange, `Quiz Reward (+${pointsChange})`);
-                newBal = rewardRes.success ? rewardRes.newBalance : Math.max(0, currentBal + pointsChange);
+                const rewardRes = await atomicRewardCoins(
+                    pointsChange,
+                    `Quiz Correct (+${pointsChange} Coins) • ${categoryLabel}`
+                );
+                newBal = rewardRes.success ? Math.max(currentBal + pointsChange, parseFloat(rewardRes.newBalance) || (currentBal + pointsChange)) : Math.max(0, currentBal + pointsChange);
+                txAlreadyLogged = Boolean(rewardRes.txLogged);
+                if (!rewardRes.success || (parseFloat(rewardRes.newBalance) || 0) !== newBal) {
+                    await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
+                }
             } else {
                 newBal = Math.max(0, currentBal + pointsChange);
                 await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
@@ -547,16 +591,23 @@ export default function QuizScreen({ navigation, route }) {
                 console.warn("Quiz Firebase sync error:", fbErr.message);
             }
 
-            // 3. Wallet transaction log
-            try {
-                await supabase.from("wallet_transactions").insert([{
-                    user_id: user.id,
-                    transaction_type: pointsChange >= 0 ? `Quiz Reward (+${pointsChange})` : `Quiz Penalty (-${Math.abs(pointsChange)})`,
-                    amount: pointsChange,
-                    balance_after: newBal,
-                }]);
-            } catch (txErr) {
-                console.warn("Quiz transaction log error:", txErr.message);
+            // 3. Wallet transaction log (only if RPC didn't already log positive reward)
+            if (!txAlreadyLogged) {
+                try {
+                    await supabase.from("wallet_transactions").insert([{
+                        user_id: user.id,
+                        transaction_type: pointsChange >= 0
+                            ? `Quiz Reward (+${pointsChange})`
+                            : `Quiz Penalty (-${Math.abs(pointsChange)})`,
+                        amount: pointsChange,
+                        balance_after: newBal,
+                        description: pointsChange >= 0
+                            ? `Quiz Correct Answer (+${pointsChange} Coins) • ${categoryLabel}`
+                            : `Quiz Wrong Answer (-${Math.abs(pointsChange)} Coins) • ${categoryLabel}`,
+                    }]);
+                } catch (txErr) {
+                    console.warn("Quiz transaction log error:", txErr.message);
+                }
             }
 
             setWalletBalance(newBal);
@@ -574,6 +625,7 @@ export default function QuizScreen({ navigation, route }) {
 
         setSelectedOption(index);
         setIsAnswered(true);
+        quizAttemptCountRef.current += 1;
 
         const isCorrect = index === currentQuestion.correctIndex;
         if (isCorrect) {
@@ -593,19 +645,23 @@ export default function QuizScreen({ navigation, route }) {
             setTimeout(() => setCoinFeedback(null), 2500);
         }
 
-        // Ensure next interstitial is ready
-        loadInterstitialAd();
+        // Ensure rewarded ad buffer is ready for every 5th question
+        preloadRewardedAds();
     };
 
     const handleNextQuestion = () => {
-        // 🔥 Show ad on every question!
-        showInterstitialAd();
+        // Show 1 rewarded ad after every 5 quiz question attempts (answers earn quiz coins only, no +10 ad bonus)
+        const attempts = quizAttemptCountRef.current;
+        if (attempts > 0 && attempts % 5 === 0 && lastAdAttemptRef.current !== attempts) {
+            lastAdAttemptRef.current = attempts;
+            showRewardedAd(() => {}, () => {}, () => {});
+        }
 
         if (currentQuestionIndex < activeQuestions.length - 1) {
             setCurrentQuestionIndex((prev) => prev + 1);
             setSelectedOption(null);
             setIsAnswered(false);
-            loadInterstitialAd();
+            preloadRewardedAds();
         } else {
             // Quiz completed
             setShowResultModal(true);
@@ -623,7 +679,7 @@ export default function QuizScreen({ navigation, route }) {
         setWrongCount(0);
         setSessionPoints(0);
         setTimeLeft(35);
-        loadInterstitialAd();
+        preloadRewardedAds();
     };
 
     const restartCurrentQuiz = () => {
@@ -638,7 +694,7 @@ export default function QuizScreen({ navigation, route }) {
         setSessionPoints(0);
         setTimeLeft(35);
         loadOpenTdbAndAdminConfig();
-        loadInterstitialAd();
+        preloadRewardedAds();
     };
 
     const progressWidth = progressAnim.interpolate({
@@ -861,7 +917,9 @@ export default function QuizScreen({ navigation, route }) {
                             {selectedOption === currentQuestion.correctIndex ? (
                                 <View style={styles.factBadgeSuccess}>
                                     <MaterialCommunityIcons name="plus-circle" size={13} color="#4ade80" style={{ marginRight: 3 }} />
-                                    <Text style={styles.factBadgeSuccessText}>+{rewardPoints} Point Added!</Text>
+                                    <Text style={styles.factBadgeSuccessText}>
+                                        +{rewardPoints} {rewardPoints === 1 ? "Coin" : "Coins"} Added!
+                                    </Text>
                                 </View>
                             ) : selectedOption === -1 ? (
                                 <View style={styles.factBadgeTimeout}>
@@ -887,7 +945,13 @@ export default function QuizScreen({ navigation, route }) {
                             activeOpacity={0.8}
                         >
                             <Text style={styles.nextBtnText}>
-                                {currentQuestionIndex < activeQuestions.length - 1 ? "Next Question (Ad) ➔" : "View Results & Win 🏆"}
+                                {currentQuestionIndex >= activeQuestions.length - 1
+                                    ? "View Results & Win 🏆"
+                                    : (quizAttemptCountRef.current > 0 &&
+                                       quizAttemptCountRef.current % 5 === 0 &&
+                                       lastAdAttemptRef.current !== quizAttemptCountRef.current
+                                        ? "Next Question (Rewarded Ad) ➔"
+                                        : "Next Question ➔")}
                             </Text>
                         </TouchableOpacity>
                     </View>

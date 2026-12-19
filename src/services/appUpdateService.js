@@ -91,7 +91,7 @@ export const checkAppVersionStatus = async () => {
                 latestVersionCode: installedVersionCode,
                 minRequiredVersion: installedVersion,
                 minRequiredVersionCode: installedVersionCode,
-                forceUpdate: false,
+                forceUpdate: true,
                 updateUrl: `market://details?id=${bundleId}`,
                 playStoreUrl: `https://play.google.com/store/apps/details?id=${bundleId}`,
                 title: "Update Available 🚀",
@@ -115,14 +115,15 @@ export const checkAppVersionStatus = async () => {
         }
 
         // Compare versions
+        const isPlayStoreNewer = Boolean(playStoreLiveVer && compareVersions(playStoreLiveVer, installedVersion) > 0);
         const isHigherVersion = compareVersions(latestVersion, installedVersion) > 0;
         const isHigherCode = latestVersionCode > installedVersionCode;
-        const isUpdateAvailable = isHigherVersion || isHigherCode;
+        const isUpdateAvailable = isHigherVersion || isHigherCode || isPlayStoreNewer;
 
         // Determine if update is mandatory (force)
         const isBelowMinVer = compareVersions(minRequiredVersion, installedVersion) > 0;
         const isBelowMinCode = installedVersionCode < minRequiredVersionCode;
-        const isForceUpdate = isUpdateAvailable && (forceUpdateFlag || isBelowMinVer || isBelowMinCode);
+        const isForceUpdate = isUpdateAvailable && (forceUpdateFlag || isBelowMinVer || isBelowMinCode || isPlayStoreNewer);
 
         const marketUrl = remoteConfig.updateUrl || `market://details?id=${bundleId}`;
         const webUrl = remoteConfig.playStoreUrl || `https://play.google.com/store/apps/details?id=${bundleId}`;
@@ -207,7 +208,7 @@ export const getAppVersionConfig = async () => {
         }
         return null;
     } catch (e) {
-        console.error("Error fetching version config:", e);
+        console.warn("Error fetching version config:", e?.message || e);
         return null;
     }
 };
@@ -224,7 +225,7 @@ export const saveAppVersionConfig = async (newConfig) => {
         });
         return { success: true };
     } catch (e) {
-        console.error("Error saving version config:", e);
+        console.warn("Error saving version config:", e?.message || e);
         return { success: false, error: e.message };
     }
 };

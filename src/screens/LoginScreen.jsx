@@ -73,7 +73,7 @@ export default function LoginScreen({ navigation }) {
           onPress={() => navigation.navigate("Phone")}
         >
           <Text style={styles.btnIcon}>📱</Text>
-          <Text style={styles.btnText}>Login with Phone OTP</Text>
+          <Text style={styles.btnText}>Login / Sign Up with Phone</Text>
         </TouchableOpacity>
 
         {/* OR Divider */}

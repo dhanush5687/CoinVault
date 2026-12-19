@@ -30,7 +30,7 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 
 const LIVE_BANNER_ID = ADMOB_BANNER_ID || "ca-app-pub-2490251867268823/5116361111";
 const { width } = Dimensions.get("window");
-const DAILY_MAX_ADS = 15;
+const DAILY_MAX_ADS = 20;
 
 export default function PlayAllVideoAdsScreen({ navigation }) {
   const [coins, setCoins] = useState(0);
@@ -93,52 +93,9 @@ export default function PlayAllVideoAdsScreen({ navigation }) {
   };
 
   const addReward = async () => {
-    try {
-      const reward = 10;
-      const { data: { user } } = await supabase.auth.getUser();
-      const newCoins = coins + reward;
-      setCoins(newCoins);
-      await AsyncStorage.setItem("USER_COINS", newCoins.toString());
-
-      if (user) {
-        // Sync Firebase
-        try {
-          const database = require("@react-native-firebase/database").default;
-          await database().ref(`/wallets/${user.id}`).update({
-            balance: newCoins,
-            lastUpdated: Date.now(),
-          });
-        } catch (fbErr) {
-          console.warn("Firebase sync error:", fbErr.message);
-        }
-
-        // Sync Supabase
-        await supabase
-          .from("profiles")
-          .update({ wallet_balance: newCoins })
-          .eq("id", user.id);
-
-        await supabase
-          .from("wallet_transactions")
-          .insert([{
-            user_id: user.id,
-            transaction_type: "Ad Reward",
-            amount: reward,
-            balance_after: newCoins,
-            description: "Watched rewarded ad (Marathon)",
-          }]);
-      }
-
-      // Update daily remaining count
-      const key = getTodayKey();
-      const watchedStr = await AsyncStorage.getItem(key);
-      const newWatched = parseInt(watchedStr || "0", 10) + 1;
-      await AsyncStorage.setItem(key, newWatched.toString());
-      setRemainingAds(Math.max(0, DAILY_MAX_ADS - newWatched));
-      setAdsPlayedThisSession((prev) => prev + 1);
-    } catch (e) {
-      console.log("Error adding reward:", e);
-    }
+    // Ad coin rewards are exclusively credited inside Watch & Earn -> "Watch Real Ad & Earn 10 Coins".
+    // Do not count or add ad coins from other ad views.
+    setAdsPlayedThisSession((prev) => prev + 1);
   };
 
   const playNextAdInSequence = async () => {
@@ -159,7 +116,7 @@ export default function PlayAllVideoAdsScreen({ navigation }) {
       setStatusMessage("");
       Alert.alert(
         "Marathon Complete! 🎉",
-        "You have completed all 15 ads for today and earned 150 coins!",
+        `You have completed all ${DAILY_MAX_ADS} ads for today!`,
         [{ text: "Awesome!" }]
       );
       return;
@@ -222,7 +179,7 @@ export default function PlayAllVideoAdsScreen({ navigation }) {
     if (remainingAds <= 0) {
       Alert.alert(
         "Daily Limit Reached 🎉",
-        "You have already completed all 15 ads for today. Come back tomorrow!",
+        `You have already completed all ${DAILY_MAX_ADS} ads for today. Come back tomorrow!`,
         [{ text: "OK" }]
       );
       return;
@@ -299,7 +256,7 @@ export default function PlayAllVideoAdsScreen({ navigation }) {
               <Text style={styles.videoBtnText}>
                 {remainingAds > 0
                   ? `▶ Play All ${remainingAds} Video Ads Now`
-                  : "All 15 Ads Completed Today"}
+                  : `All ${DAILY_MAX_ADS} Ads Completed Today`}
               </Text>
             </TouchableOpacity>
           ) : (

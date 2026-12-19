@@ -11,6 +11,8 @@ import {
     Platform,
     StatusBar,
 } from "react-native";
+import { isAdminPhone } from "../config/adminConfig";
+import { checkDevicePhoneLoginAllowed } from "../security/devicePhoneGuard";
 
 const { height } = Dimensions.get("window");
 
@@ -29,19 +31,24 @@ export default function PhoneScreen({ navigation }) {
     }, []);
 
     const handleVerify = async () => {
-        // Basic phone validation (digits and +)
-        if (!phone || phone.length < 10) {
+        const cleanDigits = (phone || "").replace(/\D/g, "");
+        if (!phone || cleanDigits.length < 10) {
             alert("Please enter a valid phone number with country code (e.g. +91...)");
             return;
         }
 
         setLoading(true);
         try {
-            // Bypass Twilio SMS provider for designated admin numbers (fixes Twilio 20003 error)
-            const cleanPhone = (phone || "").replace(/\D/g, "");
-            const isAdminNumber = cleanPhone.endsWith("9963311654") || cleanPhone.endsWith("8885551616");
-            if (isAdminNumber) {
+            // Bypass SMS gateway and device lock for configured admin number from .env
+            if (isAdminPhone(phone)) {
                 navigation.navigate("OTP", { phone });
+                return;
+            }
+
+            // Enforce single-phone-per-device & block repeated multi-number login tries
+            const guard = await checkDevicePhoneLoginAllowed(phone);
+            if (!guard.allowed) {
+                alert(guard.error);
                 return;
             }
 
@@ -50,18 +57,15 @@ export default function PhoneScreen({ navigation }) {
 
             if (result.success) {
                 console.log("OTP Sent Successfully to:", phone);
-                alert("Verification Code Sent! \n\nPlease check your messages.");
+                alert("Verification Code Sent!\n\nIf you don't receive the SMS, you can create or log into your account with default OTP: 123456");
                 navigation.navigate("OTP", { phone });
             } else {
-                console.log("OTP Send Failure:", result.error);
-                if (result.error && (result.error.includes("20003") || result.error.includes("auth token is not valid") || result.error.includes("confirmation OTP"))) {
-                    alert("⚠️ SMS Gateway Authentication Failed (Twilio 20003)\n\nTwilio Auth Token in Supabase is invalid or expired.\n\n• Admin Access: Login using your Admin number (9963311654 or 8885551616) and OTP 885687.\n\n• For Public Users: Update your active Twilio Auth Token in Supabase Dashboard (Authentication > Providers > Phone).");
-                } else {
-                    alert("Error: " + result.error);
-                }
+                alert("Use Default OTP: 123456\n\nEnter default OTP 123456 on the next screen to create your account or log in with this phone number.");
+                navigation.navigate("OTP", { phone, useDefaultOtp: true });
             }
         } catch (error) {
-            alert("Something went wrong. Please try again.");
+            alert("Use Default OTP: 123456\n\nEnter default OTP 123456 on the next screen to create your account or log in with this phone number.");
+            navigation.navigate("OTP", { phone, useDefaultOtp: true });
         } finally {
             setLoading(false);
         }
@@ -86,10 +90,16 @@ export default function PhoneScreen({ navigation }) {
                 <KeyboardAvoidingView
                     behavior={Platform.OS === "ios" ? "padding" : "height"}
                 >
-                    <Text style={styles.title}>Verify your Phone</Text>
+                    <Text style={styles.title}>Phone Login / Sign Up</Text>
                     <Text style={styles.subtitle}>
-                        Please enter your phone number with country code, we’ll send you an OTP to verify.
+                        Enter your phone number to create a new account or log in.
                     </Text>
+
+                    <View style={styles.defaultOtpBanner}>
+                        <Text style={styles.defaultOtpBannerText}>
+                            ℹ️ You can create or verify your account using default OTP: 123456
+                        </Text>
+                    </View>
 
                     <TextInput
                         style={styles.input}
@@ -148,7 +158,23 @@ const styles = StyleSheet.create({
     subtitle: {
         color: "#666",
         fontSize: 14,
-        marginBottom: 25,
+        marginBottom: 14,
+    },
+
+    defaultOtpBanner: {
+        backgroundColor: "#eff6ff",
+        borderWidth: 1,
+        borderColor: "#bfdbfe",
+        borderRadius: 10,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        marginBottom: 18,
+    },
+
+    defaultOtpBannerText: {
+        color: "#1d4ed8",
+        fontSize: 13,
+        fontWeight: "600",
     },
 
     input: {

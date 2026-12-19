@@ -107,7 +107,7 @@ export const OPENTDB_CATEGORY_MAP = {
 /**
  * Directly fetch live questions from Open Trivia DB API
  */
-export async function fetchOpenTdbQuestions(categoryId = "all", amount = 10) {
+export async function fetchOpenTdbQuestions(categoryId = "all", amount = 20) {
     let url = `https://opentdb.com/api.php?amount=${amount}&type=multiple`;
     const openTdbCat = OPENTDB_CATEGORY_MAP[categoryId];
     if (openTdbCat) {
@@ -136,7 +136,7 @@ export async function getQuizConfig() {
             return {
                 apiUrl: val.apiUrl || "",
                 useApi: !!val.useApi,
-                rewardPoints: typeof val.rewardPoints === "number" ? val.rewardPoints : 1,
+                rewardPoints: typeof val.rewardPoints === "number" ? val.rewardPoints : 2,
                 penaltyPoints: typeof val.penaltyPoints === "number" ? val.penaltyPoints : 1,
             };
         }
@@ -147,7 +147,7 @@ export async function getQuizConfig() {
     return {
         apiUrl: "",
         useApi: false,
-        rewardPoints: 1,
+        rewardPoints: 2,
         penaltyPoints: 1,
     };
 }
@@ -160,13 +160,13 @@ export async function saveQuizConfig(config) {
         await database().ref("/quizConfig").update({
             apiUrl: config.apiUrl || "",
             useApi: !!config.useApi,
-            rewardPoints: parseInt(config.rewardPoints, 10) || 1,
+            rewardPoints: parseInt(config.rewardPoints, 10) || 2,
             penaltyPoints: parseInt(config.penaltyPoints, 10) || 1,
             lastUpdated: Date.now(),
         });
         return { success: true };
     } catch (e) {
-        console.error("saveQuizConfig error:", e);
+        console.warn("saveQuizConfig note:", e?.message || e);
         return { success: false, error: e.message };
     }
 }

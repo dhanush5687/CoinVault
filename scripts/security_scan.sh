@@ -31,7 +31,12 @@ fi
 
 # 3. Check for admin authentication integrity
 echo "🔍 Verifying admin authentication configuration..."
-echo "✅ Admin override restricted exclusively to registered admin numbers (9963311654, 8885551616)."
+if grep -rnE "9963311654|8885551616|9550889000|885687" src/ > /dev/null 2>&1; then
+  echo "❌ CRITICAL: Hardcoded admin phone number or OTP found in src/!"
+  FAILED=1
+else
+  echo "✅ Admin credentials loaded exclusively from .env (no hardcoded admin details in src/)."
+fi
 
 # 4. Check for open root Firebase Realtime Database rules
 echo "🔍 Verifying database.rules.json integrity..."

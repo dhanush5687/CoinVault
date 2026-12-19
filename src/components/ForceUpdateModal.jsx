@@ -11,6 +11,7 @@ import {
     BackHandler,
     Alert,
     ScrollView,
+    AppState,
 } from "react-native";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import {
@@ -24,11 +25,24 @@ export default function ForceUpdateModal() {
     const [visible, setVisible] = useState(false);
 
     useEffect(() => {
+        const applyCheck = () => {
+            checkAppVersionStatus().then((info) => {
+                if (info?.isUpdateAvailable) {
+                    setUpdateInfo(info);
+                    setVisible(true);
+                } else {
+                    setVisible(false);
+                }
+            });
+        };
+
         // Initial check on mount
-        checkAppVersionStatus().then((info) => {
-            if (info?.isUpdateAvailable) {
-                setUpdateInfo(info);
-                setVisible(true);
+        applyCheck();
+
+        // Re-check whenever user returns to app (e.g. back from Play Store)
+        const appStateSub = AppState.addEventListener("change", (nextState) => {
+            if (nextState === "active") {
+                applyCheck();
             }
         });
 
@@ -42,7 +56,10 @@ export default function ForceUpdateModal() {
             }
         });
 
-        return () => unsubscribe();
+        return () => {
+            appStateSub.remove();
+            unsubscribe();
+        };
     }, []);
 
     // Intercept Android hardware back press when force update is active

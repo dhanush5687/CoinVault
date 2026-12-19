@@ -1,5 +1,5 @@
 {
-  "bundleId": "019ff978-cad1-7d54-a545-03665be56ae8",
+  "bundleId": "01a287a7-c486-7f86-9e20-df504f976ca7",
   "assets": {
     "drawable-mdpi/node_modules_reactnavigation_elements_lib_module_assets_backicon.png": {
       "fileHash": "8b61a4c7ef70dc92753f0494976482f66fd4150ec23dfc772ab65e10373afa55"
@@ -53,7 +53,7 @@
       "fileHash": "5d075e0c287c4f4441b5b5c8fc7ea5cd27c11bb617ecea09755955bcb1889083"
     },
     "index.android.bundle": {
-      "fileHash": "3407ade8b20b68be357868bb1baac274cfc87ea58f0a36b019a3d676d7e9cd26"
+      "fileHash": "3ccaac24f4418c98f10bec10974fd8adee435a40a10c03fa9a03857e3b923e6b"
     },
     "raw/keep.xml": {
       "fileHash": "4fea1e791c602158686877824c0a5dd25406384ab5f3dbf8ffe30b380849afcd"

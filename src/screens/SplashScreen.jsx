@@ -49,8 +49,8 @@ export default function SplashScreen({ navigation }) {
                 if (error || !session?.user) {
                     if (error) {
                         console.log("❌ Session Error:", error.message);
-                        // Force signout to clear invalid session/refresh tokens
-                        await supabase.auth.signOut();
+                        // Force local signout to clear invalid refresh tokens safely even offline
+                        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
                     }
                     navigation.replace("Login");
                 } else {

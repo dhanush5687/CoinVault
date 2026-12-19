@@ -15,11 +15,7 @@ This document describes the reproducible build and release procedures for **Coin
 
 ## 2. Environment Setup
 
-Copy `.env.example` to `.env` if not already present:
-```bash
-cp .env.example .env
-```
-Ensure your `.env` contains:
+Create a `.env` file in the project root if not already present, and ensure it contains:
 ```ini
 APP_NAME=CoinVault
 VERSION_NAME=1.8

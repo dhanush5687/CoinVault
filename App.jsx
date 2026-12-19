@@ -93,10 +93,18 @@ import AdminPanelScreen from "./src/screens/AdminPanelScreen";
 import ChatScreen from "./src/screens/ChatScreen";
 import AdminChatScreen from "./src/screens/AdminChatScreen";
 import QuizScreen from "./src/screens/QuizScreen";
+import PlayGamesScreen from "./src/screens/PlayGamesScreen";
+import MemoryGameScreen from "./src/screens/games/MemoryGameScreen";
+import TicTacToeScreen from "./src/screens/games/TicTacToeScreen";
+import MathBlitzScreen from "./src/screens/games/MathBlitzScreen";
+import ReactionGameScreen from "./src/screens/games/ReactionGameScreen";
+import ColorSequenceScreen from "./src/screens/games/ColorSequenceScreen";
 
 // Components
 import ForceUpdateModal from "./src/components/ForceUpdateModal";
 import OnAirUpdateScreen from "./src/components/OnAirUpdateScreen";
+import { createResilientOtaResolver } from "./src/services/otaResolver";
+import { setActiveScreenName, startScreenTimeTracking } from "./src/services/screenTimeService";
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
@@ -123,11 +131,30 @@ function App() {
         };
         initAds();
 
-        // Show AppOpen on App Foreground
+        // Show AppOpen on App Foreground & check for OTA updates
+        let lastOtaCheckMs = Date.now();
+        let isCheckingOta = false;
         const { AppState } = require("react-native");
         const subscription = AppState.addEventListener("change", (nextAppState) => {
             if (nextAppState === "active") {
                 showAppOpenAd();
+                const now = Date.now();
+                if (!__DEV__ && !isCheckingOta && now - lastOtaCheckMs > 60000) {
+                    lastOtaCheckMs = now;
+                    isCheckingOta = true;
+                    HotUpdater.checkForUpdate({ updateStrategy: "appVersion" })
+                        .then(async (info) => {
+                            if (!info) return;
+                            const updated = await info.updateBundle();
+                            if (updated && info.shouldForceUpdate) {
+                                await HotUpdater.reload();
+                            }
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                            isCheckingOta = false;
+                        });
+                }
             }
         });
 
@@ -153,9 +180,13 @@ function App() {
             }
         }, 10 * 60 * 1000); // 10 Minutes
 
+        // Track active foreground screen time for signed-in users
+        const stopScreenTime = startScreenTimeTracking();
+
         return () => {
             subscription.remove();
             clearTimeout(reviewTimeout);
+            stopScreenTime();
         };
     }, []);
 
@@ -163,7 +194,17 @@ function App() {
         <ErrorBoundary>
             <SafeAreaProvider>
                 <StatusBar barStyle="light-content" backgroundColor="#0a0f1f" translucent={false} />
-                <NavigationContainer ref={navigationRef}>
+                <NavigationContainer
+                    ref={navigationRef}
+                    onReady={() => {
+                        const route = navigationRef.getCurrentRoute();
+                        if (route?.name) setActiveScreenName(route.name);
+                    }}
+                    onStateChange={() => {
+                        const route = navigationRef.getCurrentRoute();
+                        if (route?.name) setActiveScreenName(route.name);
+                    }}
+                >
                     <Stack.Navigator screenOptions={{ headerShown: false }}>
                         <Stack.Screen name="Splash" component={SplashScreen} />
                         <Stack.Screen name="Login" component={LoginScreen} />
@@ -179,6 +220,12 @@ function App() {
                         <Stack.Screen name="Chat" component={ChatScreen} />
                         <Stack.Screen name="AdminChat" component={AdminChatScreen} />
                         <Stack.Screen name="Quiz" component={QuizScreen} />
+                        <Stack.Screen name="PlayGames" component={PlayGamesScreen} />
+                        <Stack.Screen name="MemoryGame" component={MemoryGameScreen} options={{ gestureEnabled: false }} />
+                        <Stack.Screen name="TicTacToeGame" component={TicTacToeScreen} options={{ gestureEnabled: false }} />
+                        <Stack.Screen name="MathBlitzGame" component={MathBlitzScreen} options={{ gestureEnabled: false }} />
+                        <Stack.Screen name="ReactionGame" component={ReactionGameScreen} options={{ gestureEnabled: false }} />
+                        <Stack.Screen name="ColorSequenceGame" component={ColorSequenceScreen} options={{ gestureEnabled: false }} />
 
                         {/* MAIN APP */}
                         <Stack.Screen name="MainTabs" component={TabNavigator} />
@@ -191,8 +238,10 @@ function App() {
     );
 }
 
+const otaResolver = createResilientOtaResolver();
+
 export default HotUpdater.wrap({
-    baseURL: "https://uwpnfnwqluxhzlnewcgp.supabase.co/functions/v1/update-server",
+    resolver: otaResolver,
     updateStrategy: "appVersion",
     fallbackComponent: OnAirUpdateScreen,
 })(App);

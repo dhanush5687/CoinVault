@@ -30,8 +30,11 @@ export default function DailyBonusScreen({ navigation }) {
   const rotateAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0)).current;
   const isSpinningRef = useRef(false);
+  const isClaimingRef = useRef(false);
+  const nextUnlockAtRef = useRef(0);
+  const isMountedRef = useRef(true);
 
-  const [locked, setLocked] = useState(false);
+  const [locked, setLocked] = useState(true);
   const [timer, setTimer] = useState("");
   const [won, setWon] = useState(null);
 
@@ -43,66 +46,147 @@ export default function DailyBonusScreen({ navigation }) {
   const currentMonthKey = new Date().toISOString().slice(0, 7); // e.g. "2026-11"
 
   useEffect(() => {
+    isMountedRef.current = true;
     checkLockAndStreak();
-    const t = setInterval(checkLockAndStreak, 1000);
-    return () => clearInterval(t);
+
+    // Update countdown locally every second without overwriting spin lock from stale network calls
+    const t = setInterval(() => {
+      if (isSpinningRef.current || isClaimingRef.current) return;
+      const unlockAt = nextUnlockAtRef.current;
+      if (!unlockAt) return;
+      const remaining = unlockAt - Date.now();
+      if (remaining > 0) {
+        setLocked(true);
+        setTimer(formatTime(remaining));
+      } else {
+        nextUnlockAtRef.current = 0;
+        checkLockAndStreak();
+      }
+    }, 1000);
+
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(t);
+    };
   }, []);
 
   /* ================= STREAK & MONTHLY STATUS (UNDER THE HOOD) ================= */
 
-  const checkLockAndStreak = async () => {
+  const fetchSpinStatus = async (userId) => {
+    const now = Date.now();
+    let serverSpinTime = 0;
+
+    // 1. Authoritative check from Supabase daily_bonuses
+    const { data: bonusList } = await supabase
+      .from("daily_bonuses")
+      .select("created_at, claimed_at, reward_amount")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(35);
+
+    let hasClaimed100 = false;
+    let hasClaimed500 = false;
+
+    if (bonusList && bonusList.length > 0) {
+      const rawTime = bonusList[0].claimed_at || bonusList[0].created_at;
+      if (rawTime) {
+        const parsed = new Date(rawTime).getTime();
+        if (!isNaN(parsed)) serverSpinTime = Math.max(serverSpinTime, parsed);
+      }
+
+      // Check if 100 or 500 were already claimed in current month
+      for (const b of bonusList) {
+        const dStr = b.claimed_at || b.created_at || "";
+        if (dStr.startsWith(currentMonthKey)) {
+          if (b.reward_amount === 100) hasClaimed100 = true;
+          if (b.reward_amount === 500) hasClaimed500 = true;
+        }
+      }
+    }
+
+    // 2. Fallback authoritative check from Supabase wallet_transactions (blocks double claim even if daily_bonuses insert fails)
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const now = Date.now();
-      let serverSpinTime = 0;
-
-      // 1. Authoritative check from Supabase daily_bonuses
-      const { data: bonusList } = await supabase
-        .from("daily_bonuses")
-        .select("created_at, claimed_at, reward_amount")
-        .eq("user_id", user.id)
+      const { data: txList } = await supabase
+        .from("wallet_transactions")
+        .select("created_at, amount, transaction_type, description")
+        .eq("user_id", userId)
         .order("created_at", { ascending: false })
         .limit(35);
 
-      let hasClaimed100 = false;
-      let hasClaimed500 = false;
+      if (txList && txList.length > 0) {
+        for (const tx of txList) {
+          const typeStr = (tx.transaction_type || "").toLowerCase();
+          const descStr = (tx.description || "").toLowerCase();
+          const isDailySpinTx = typeStr.includes("daily") || descStr.includes("daily") || descStr.includes("spin");
+          if (!isDailySpinTx) continue;
 
-      if (bonusList && bonusList.length > 0) {
-        const rawTime = bonusList[0].claimed_at || bonusList[0].created_at;
-        if (rawTime) {
-          serverSpinTime = new Date(rawTime).getTime();
-        }
-
-        // Check if 100 or 500 were already claimed in current month
-        for (const b of bonusList) {
-          const dStr = b.claimed_at || b.created_at || "";
-          if (dStr.startsWith(currentMonthKey)) {
-            if (b.reward_amount === 100) hasClaimed100 = true;
-            if (b.reward_amount === 500) hasClaimed500 = true;
+          if (tx.created_at) {
+            const parsedTx = new Date(tx.created_at).getTime();
+            if (!isNaN(parsedTx)) {
+              serverSpinTime = Math.max(serverSpinTime, parsedTx);
+            }
+            if (tx.created_at.startsWith(currentMonthKey)) {
+              if (tx.amount === 100) hasClaimed100 = true;
+              if (tx.amount === 500) hasClaimed500 = true;
+            }
           }
         }
       }
+    } catch (_) {}
 
-      // Check local storage fallback
-      const localSpinRaw = await AsyncStorage.getItem("LAST_SPIN_TIME");
-      const localSpinTime = localSpinRaw ? parseInt(localSpinRaw, 10) : 0;
-      const localStreakRaw = await AsyncStorage.getItem("DAILY_SPIN_STREAK");
-      let storedStreak = localStreakRaw ? parseInt(localStreakRaw, 10) : 1;
+    // 3. Check local storage fallback (user-scoped + legacy key)
+    const userSpinKey = `LAST_SPIN_TIME_${userId}`;
+    const localUserSpinRaw = await AsyncStorage.getItem(userSpinKey);
+    const localGlobalSpinRaw = await AsyncStorage.getItem("LAST_SPIN_TIME");
+    const localSpinTime = Math.max(
+      localUserSpinRaw ? parseInt(localUserSpinRaw, 10) || 0 : 0,
+      localGlobalSpinRaw ? parseInt(localGlobalSpinRaw, 10) || 0 : 0
+    );
 
-      const local100Month = await AsyncStorage.getItem(`SPIN_CLAIMED_100_${currentMonthKey}`);
-      const local500Month = await AsyncStorage.getItem(`SPIN_CLAIMED_500_${currentMonthKey}`);
-      if (local100Month === "true") hasClaimed100 = true;
-      if (local500Month === "true") hasClaimed500 = true;
+    const localStreakRaw =
+      (await AsyncStorage.getItem(`DAILY_SPIN_STREAK_${userId}`)) ||
+      (await AsyncStorage.getItem("DAILY_SPIN_STREAK"));
+    const storedStreak = localStreakRaw ? parseInt(localStreakRaw, 10) || 1 : 1;
 
-      setClaimed100ThisMonth(hasClaimed100);
-      setClaimed500ThisMonth(hasClaimed500);
+    const local100Month =
+      (await AsyncStorage.getItem(`SPIN_CLAIMED_100_${userId}_${currentMonthKey}`)) ||
+      (await AsyncStorage.getItem(`SPIN_CLAIMED_100_${currentMonthKey}`));
+    const local500Month =
+      (await AsyncStorage.getItem(`SPIN_CLAIMED_500_${userId}_${currentMonthKey}`)) ||
+      (await AsyncStorage.getItem(`SPIN_CLAIMED_500_${currentMonthKey}`));
+    if (local100Month === "true") hasClaimed100 = true;
+    if (local500Month === "true") hasClaimed500 = true;
 
-      const lastSpin = Math.max(serverSpinTime, localSpinTime);
+    const lastSpin = Math.max(serverSpinTime, localSpinTime);
+    const timeSinceLastSpin = lastSpin ? now - lastSpin : Infinity;
+    const diff = lastSpin ? 86400000 - timeSinceLastSpin : 0;
 
-      if (!lastSpin || isNaN(lastSpin)) {
-        // First spin ever
+    return {
+      now,
+      lastSpin,
+      timeSinceLastSpin,
+      diff,
+      isLocked: Boolean(lastSpin && (now < lastSpin || diff > 0)),
+      storedStreak,
+      hasClaimed100,
+      hasClaimed500,
+    };
+  };
+
+  const checkLockAndStreak = async () => {
+    try {
+      if (isSpinningRef.current || isClaimingRef.current) return;
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user || !isMountedRef.current) return;
+
+      const status = await fetchSpinStatus(user.id);
+      if (!isMountedRef.current || isSpinningRef.current || isClaimingRef.current) return;
+
+      setClaimed100ThisMonth(status.hasClaimed100);
+      setClaimed500ThisMonth(status.hasClaimed500);
+
+      if (!status.lastSpin || isNaN(status.lastSpin)) {
+        nextUnlockAtRef.current = 0;
         setLocked(false);
         setTimer("");
         setStreak(1);
@@ -110,35 +194,30 @@ export default function DailyBonusScreen({ navigation }) {
       }
 
       // Clock tampering check
-      if (now < lastSpin) {
+      if (status.now < status.lastSpin) {
+        nextUnlockAtRef.current = status.lastSpin + 86400000;
         setLocked(true);
         setTimer("Clock Desynced");
         return;
       }
 
-      const timeSinceLastSpin = now - lastSpin;
-      const diff = 86400000 - timeSinceLastSpin; // 24 hours lock
-
-      if (diff <= 0) {
-        // Unlocked! Ready to spin
+      if (status.diff <= 0) {
+        nextUnlockAtRef.current = 0;
         setLocked(false);
         setTimer("");
 
-        // Calculate upcoming streak
-        if (timeSinceLastSpin <= 48 * 3600000) {
-          // Came back within 48h -> streak increases
-          const upcomingStreak = storedStreak + 1;
-          setStreak(upcomingStreak);
+        if (status.timeSinceLastSpin <= 48 * 3600000) {
+          setStreak(status.storedStreak + 1);
         } else {
-          // Missed more than 48 hours -> streak resets to 1
           setStreak(1);
+          await AsyncStorage.setItem(`DAILY_SPIN_STREAK_${user.id}`, "1").catch(() => {});
           await AsyncStorage.setItem("DAILY_SPIN_STREAK", "1").catch(() => {});
         }
       } else {
-        // Locked
+        nextUnlockAtRef.current = status.lastSpin + 86400000;
         setLocked(true);
-        setTimer(formatTime(diff));
-        setStreak(storedStreak);
+        setTimer(formatTime(status.diff));
+        setStreak(status.storedStreak);
       }
     } catch (e) {
       console.log("Check Lock & Streak Error:", e);
@@ -146,76 +225,139 @@ export default function DailyBonusScreen({ navigation }) {
   };
 
   const formatTime = (ms) => {
-    const h = Math.floor(ms / 3600000);
-    const m = Math.floor((ms % 3600000) / 60000);
-    const s = Math.floor((ms % 60000) / 1000);
+    const safeMs = Math.max(0, ms);
+    const h = Math.floor(safeMs / 3600000);
+    const m = Math.floor((safeMs % 3600000) / 60000);
+    const s = Math.floor((safeMs % 60000) / 1000);
     return `${h}h ${m}m ${s}s`;
   };
 
   /* ================= SPIN ================= */
 
   const spinWheel = async () => {
-    if (locked || isSpinningRef.current) return;
+    if (locked || isSpinningRef.current || isClaimingRef.current) return;
     isSpinningRef.current = true;
     setLocked(true);
 
-    // Show Ad before spin
-    showInterstitialAd();
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        isSpinningRef.current = false;
+        setLocked(false);
+        return;
+      }
 
-    // 🌟 Milestone Reward Decision:
-    // 1. Day 3: 100 Coins (Only once per month)
-    // 2. Day 7: 500 Coins (Only once per month)
-    // 3. Otherwise: Max 10 Coins (from REGULAR_POOL)
-    let reward = 10;
-    let isMilestone100 = false;
-    let isMilestone500 = false;
+      // Re-verify authoritative lock before starting spin to prevent any double-claim
+      const preCheck = await fetchSpinStatus(user.id);
+      if (preCheck.isLocked) {
+        nextUnlockAtRef.current = preCheck.lastSpin + 86400000;
+        setLocked(true);
+        setTimer(preCheck.now < preCheck.lastSpin ? "Clock Desynced" : formatTime(preCheck.diff));
+        isSpinningRef.current = false;
+        Alert.alert("Already Claimed", `You have already claimed your daily spin. Next spin unlocks in ${formatTime(preCheck.diff)}.`);
+        return;
+      }
 
-    if (streak === 3 && !claimed100ThisMonth) {
-      reward = 100;
-      isMilestone100 = true;
-    } else if (streak === 7 && !claimed500ThisMonth) {
-      reward = 500;
-      isMilestone500 = true;
-    } else {
-      // Normal spin: Maximum 10 coins
-      reward = REGULAR_POOL[Math.floor(Math.random() * REGULAR_POOL.length)];
-    }
+      // Lock locally right away so leaving/re-entering during animation cannot spin twice
+      const spinStartMs = Date.now();
+      nextUnlockAtRef.current = spinStartMs + 86400000;
+      await AsyncStorage.setItem(`LAST_SPIN_TIME_${user.id}`, spinStartMs.toString()).catch(() => {});
+      await AsyncStorage.setItem("LAST_SPIN_TIME", spinStartMs.toString()).catch(() => {});
 
-    const index = SEGMENTS.indexOf(reward);
-    const angle = 360 / SEGMENTS.length;
+      // Show Ad before spin
+      showInterstitialAd();
 
-    // Exact clockwise rotation landing under the top pointer
-    const finalRotation = 360 * 6 + (SEGMENTS.length - index) * angle;
+      // 🌟 Milestone Reward Decision:
+      // 1. Day 3: 100 Coins (Only once per month)
+      // 2. Day 7: 500 Coins (Only once per month)
+      // 3. Otherwise: Max 10 Coins (from REGULAR_POOL)
+      let reward = 10;
+      let isMilestone100 = false;
+      let isMilestone500 = false;
 
-    Animated.timing(rotateAnim, {
-      toValue: finalRotation,
-      duration: 4200,
-      useNativeDriver: true,
-    }).start(async () => {
-      await giveReward(reward, isMilestone100, isMilestone500);
+      if (streak === 3 && !claimed100ThisMonth) {
+        reward = 100;
+        isMilestone100 = true;
+      } else if (streak === 7 && !claimed500ThisMonth) {
+        reward = 500;
+        isMilestone500 = true;
+      } else {
+        // Normal spin: Maximum 10 coins
+        reward = REGULAR_POOL[Math.floor(Math.random() * REGULAR_POOL.length)];
+      }
+
+      const index = SEGMENTS.indexOf(reward);
+      const angle = 360 / SEGMENTS.length;
+
+      // Reset to 0 and rotate clockwise to land under the top pointer
+      rotateAnim.setValue(0);
+      const finalRotation = 360 * 6 + (SEGMENTS.length - index) * angle;
+
+      Animated.timing(rotateAnim, {
+        toValue: finalRotation,
+        duration: 4200,
+        useNativeDriver: true,
+      }).start(async ({ finished }) => {
+        try {
+          if (finished && isMountedRef.current) {
+            await giveReward(reward, isMilestone100, isMilestone500);
+          }
+        } finally {
+          isSpinningRef.current = false;
+          checkLockAndStreak();
+        }
+      });
+    } catch (e) {
+      console.log("Spin error:", e);
       isSpinningRef.current = false;
       checkLockAndStreak();
-    });
+    }
   };
 
   /* ================= REWARD ================= */
 
   const giveReward = async (coinsWon, isMilestone100, isMilestone500) => {
+    if (isClaimingRef.current) return;
+    isClaimingRef.current = true;
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
+      // Double-check DB right before crediting coins to block concurrent/duplicate claims
+      const { data: recentTx } = await supabase
+        .from("wallet_transactions")
+        .select("created_at, transaction_type, description")
+        .eq("user_id", user.id)
+        .gte("created_at", new Date(Date.now() - 86400000).toISOString())
+        .order("created_at", { ascending: false })
+        .limit(10);
+
+      const alreadyRewardedInDb = (recentTx || []).some((tx) => {
+        const typeStr = (tx.transaction_type || "").toLowerCase();
+        const descStr = (tx.description || "").toLowerCase();
+        return typeStr.includes("daily") || descStr.includes("daily") || descStr.includes("spin");
+      });
+
+      if (alreadyRewardedInDb) {
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
+      nextUnlockAtRef.current = nowMs + 86400000;
 
       // 1. Save spin timestamp and streak locally
+      await AsyncStorage.setItem(`LAST_SPIN_TIME_${user.id}`, nowMs.toString()).catch(() => {});
       await AsyncStorage.setItem("LAST_SPIN_TIME", nowMs.toString()).catch(() => {});
+      await AsyncStorage.setItem(`DAILY_SPIN_STREAK_${user.id}`, streak.toString()).catch(() => {});
       await AsyncStorage.setItem("DAILY_SPIN_STREAK", streak.toString()).catch(() => {});
 
       if (coinsWon === 100) {
+        await AsyncStorage.setItem(`SPIN_CLAIMED_100_${user.id}_${currentMonthKey}`, "true").catch(() => {});
         await AsyncStorage.setItem(`SPIN_CLAIMED_100_${currentMonthKey}`, "true").catch(() => {});
         setClaimed100ThisMonth(true);
       } else if (coinsWon === 500) {
+        await AsyncStorage.setItem(`SPIN_CLAIMED_500_${user.id}_${currentMonthKey}`, "true").catch(() => {});
         await AsyncStorage.setItem(`SPIN_CLAIMED_500_${currentMonthKey}`, "true").catch(() => {});
         setClaimed500ThisMonth(true);
       }
@@ -237,7 +379,7 @@ export default function DailyBonusScreen({ navigation }) {
       }
 
       // 4. Log Daily Bonus record in Supabase
-      await supabase
+      const { error: bonusErr } = await supabase
         .from("daily_bonuses")
         .insert([{
           user_id: user.id,
@@ -246,22 +388,28 @@ export default function DailyBonusScreen({ navigation }) {
           claimed_at: nowIso,
           created_at: nowIso,
         }]);
+      if (bonusErr) {
+        console.warn("Daily bonus log note:", bonusErr.message);
+      }
 
-      // 5. Log Transaction in Supabase
-      let txDesc = "Daily spin bonus reward";
-      if (coinsWon === 100) txDesc = "Daily Milestone Reward (+100 Coins)";
-      if (coinsWon === 500) txDesc = "Daily Mega Bonus (+500 Coins)";
+      // 5. Log Transaction in Supabase only if atomicRewardCoins RPC didn't already log it
+      if (!rewardRes.txLogged) {
+        let txDesc = "Daily spin bonus reward";
+        if (coinsWon === 100) txDesc = "Daily Milestone Reward (+100 Coins)";
+        if (coinsWon === 500) txDesc = "Daily Mega Bonus (+500 Coins)";
 
-      await supabase
-        .from("wallet_transactions")
-        .insert([{
-          user_id: user.id,
-          transaction_type: "Daily Reward",
-          amount: coinsWon,
-          balance_after: newBalance,
-          description: txDesc,
-        }]);
+        await supabase
+          .from("wallet_transactions")
+          .insert([{
+            user_id: user.id,
+            transaction_type: "Daily Reward",
+            amount: coinsWon,
+            balance_after: newBalance,
+            description: txDesc,
+          }]);
+      }
 
+      if (!isMountedRef.current) return;
       setWon(coinsWon);
       scaleAnim.setValue(0);
 
@@ -272,17 +420,18 @@ export default function DailyBonusScreen({ navigation }) {
       }).start();
 
       setTimeout(() => {
+        if (!isMountedRef.current) return;
         setWon(null);
 
         let alertTitle = "🎉 Congratulations!";
-        let alertMsg = `You won ${coinsWon} coins!`;
+        let alertMsg = `You won ${coinsWon} coins! Coins have been added to your wallet.`;
         if (coinsWon === 500) {
           alertTitle = "🏆 Mega Jackpot!";
         }
 
         Alert.alert(alertTitle, alertMsg, [
           {
-            text: "Claim Coins",
+            text: "OK",
             onPress: () => {
               showInterstitialAd();
             },
@@ -291,6 +440,8 @@ export default function DailyBonusScreen({ navigation }) {
       }, 1800);
     } catch (e) {
       console.log("Give Reward Error:", e);
+    } finally {
+      isClaimingRef.current = false;
     }
   };
 

@@ -29,6 +29,38 @@ const MIN_WITHDRAW_UPI = 500;      // 500 coins = ₹5 INR
 const MIN_WITHDRAW_USD = 4500;     // 4,500 coins = $0.48 USD
 const MAX_WITHDRAW = 10000;        // ₹100 INR / $1.07 USD
 
+const classifyCoinSource = (typeRaw, descRaw, amountNum) => {
+  const t = String(typeRaw || "").toLowerCase();
+  const d = String(descRaw || "").toLowerCase();
+  const amt = parseFloat(amountNum || 0) || 0;
+
+  if (t.includes("refund") || d.includes("refund")) {
+    return { key: "refund", icon: "↩️", label: "Withdrawal Refund", color: "#38bdf8" };
+  }
+  if (t.includes("withdraw")) {
+    return { key: "withdraw", icon: "💸", label: "Withdrawal", color: "#f87171" };
+  }
+  if (t.includes("quiz") || d.includes("quiz")) {
+    if (amt < 0 || t.includes("penalty") || d.includes("wrong") || d.includes("penalty")) {
+      return { key: "quiz_penalty", icon: "⚠️", label: "Quiz Penalty (Wrong)", color: "#ef4444" };
+    }
+    return { key: "quiz_reward", icon: "🧠", label: "Quiz Reward (Correct)", color: "#22c55e" };
+  }
+  if (t.includes("admin") || t.includes("manual") || d.includes("admin") || d.includes("edit")) {
+    return { key: "admin", icon: "👑", label: "Admin Added", color: "#facc15" };
+  }
+  if (t.includes("game") || d.includes("game complete") || d.includes("completed ")) {
+    return { key: "game", icon: "🎮", label: "Play Games Reward", color: "#ec4899" };
+  }
+  if (t.includes("daily") || d.includes("daily") || d.includes("spin") || d.includes("bonus")) {
+    return { key: "daily", icon: "🎁", label: "Daily Spin Bonus", color: "#f59e0b" };
+  }
+  if (t.includes("ad reward") || t.includes("rewarded ad") || d.includes("watched") || d.includes("rewarded ad") || d.includes("ad reward")) {
+    return { key: "watch", icon: "📺", label: "Watch & Earn Ad", color: "#38bdf8" };
+  }
+  return { key: "other", icon: "🪙", label: typeRaw || "Coin Transaction", color: "#94a3b8" };
+};
+
 export default function WalletScreen() {
   const [coins, setCoins] = useState(0);
   const [history, setHistory] = useState([]);
@@ -253,11 +285,25 @@ export default function WalletScreen() {
           if (!isNaN(u) && u > effectiveTime) effectiveTime = u;
         }
 
+        const coinsVal = parseFloat(t.amount);
+        const sourceInfo = classifyCoinSource(t.transaction_type, t.description, coinsVal);
+        const isWithdrawalRow = sourceInfo.key === "withdraw" || sourceInfo.key === "refund";
+        const displayStatus = isWithdrawalRow
+          ? status
+          : (coinsVal >= 0 ? "Credited" : "Deducted");
+
         formattedHistory.push({
           id: t.id,
           type: t.transaction_type,
-          coins: parseFloat(t.amount),
-          status: status,
+          description: t.description || null,
+          sourceKey: sourceInfo.key,
+          sourceIcon: sourceInfo.icon,
+          sourceLabel: sourceInfo.label,
+          sourceColor: sourceInfo.color,
+          isWithdrawal: isWithdrawalRow,
+          coins: coinsVal,
+          balanceAfter: t.balance_after !== undefined && t.balance_after !== null ? parseFloat(t.balance_after) : null,
+          status: displayStatus,
           rejectReason: rejectReason,
           utrId: utrId,
           paidAt: paidAt,
@@ -298,7 +344,14 @@ export default function WalletScreen() {
           formattedHistory.push({
             id: key,
             type: "Withdrawal",
+            description: req.upi ? `Payout to ${req.upi}` : null,
+            sourceKey: "withdraw",
+            sourceIcon: "💸",
+            sourceLabel: "Withdrawal",
+            sourceColor: "#f87171",
+            isWithdrawal: true,
             coins: -Math.abs(parseFloat(req.coins || 0)),
+            balanceAfter: null,
             status: req.status || "Pending",
             rejectReason: req.rejectReason || null,
             utrId: req.utrId || null,
@@ -519,6 +572,14 @@ export default function WalletScreen() {
   const renderItem = ({ item }) => {
     const isRefunded = item.status === "Refunded";
     const isPaid = item.status === "Paid";
+    const isCredited = item.status === "Credited";
+    const isDeducted = item.status === "Deducted";
+    const statusColor = isPaid || isCredited
+      ? "#22c55e"
+      : isRefunded
+        ? "#38bdf8"
+        : (item.status === "Rejected" || isDeducted ? "#ef4444" : "#facc15");
+
     return (
       <TouchableOpacity 
         style={styles.historyItem} 
@@ -526,25 +587,34 @@ export default function WalletScreen() {
           setSelectedTransaction(item);
         }}
       >
-        <View style={{ flex: 1 }}>
-          <Text style={styles.historyType}>
-            {isRefunded ? "Withdrawal (Refunded)" : item.type}
-          </Text>
+        <View style={{ flex: 1, marginRight: 8 }}>
+          <View style={styles.historyHeaderRow}>
+            <Text style={styles.historyType}>
+              {item.sourceIcon || "🪙"} {isRefunded ? "Withdrawal (Refunded)" : (item.sourceLabel || item.type)}
+            </Text>
+          </View>
+          {item.description ? (
+            <Text style={styles.historyDesc} numberOfLines={2}>{item.description}</Text>
+          ) : null}
           <Text style={styles.historyDate}>{item.date}</Text>
           
-          {/* Prominent status for any Withdrawal or Refunded category */}
-          <View style={{ marginTop: 4 }}>
+          {/* Prominent status / source status */}
+          <View style={{ marginTop: 4, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <Text
               style={{
-                color: isPaid ? "#22c55e" : 
-                       (isRefunded ? "#38bdf8" : (item.status === "Rejected" ? "#ef4444" : "#facc15")),
-                fontSize: 12,
+                color: statusColor,
+                fontSize: 11,
                 fontWeight: "900",
                 textTransform: "uppercase",
               }}
             >
               • {item.status}
             </Text>
+            {item.balanceAfter !== null && item.balanceAfter !== undefined ? (
+              <Text style={styles.historyBalanceAfter}>Bal: {item.balanceAfter} 🪙</Text>
+            ) : null}
+          </View>
+          <View style={{ marginTop: 2 }}>
 
             {/* Admin Paid Information on card */}
             {isPaid && (
@@ -654,7 +724,7 @@ export default function WalletScreen() {
       </TouchableOpacity>
 
       {/* History */}
-      <Text style={styles.historyTitle}>Withdrawal History</Text>
+      <Text style={styles.historyTitle}>Coin & Withdrawal History</Text>
       <FlatList
         data={history}
         keyExtractor={(item) => item.id}
@@ -850,30 +920,50 @@ export default function WalletScreen() {
       <Modal transparent animationType="fade" visible={!!selectedTransaction}>
         <View style={styles.modalOverlay}>
           <View style={styles.detailBox}>
-            <Text style={styles.detailTitle}>Withdrawal Details</Text>
+            <Text style={styles.detailTitle}>
+              {selectedTransaction?.isWithdrawal ? "Withdrawal Details" : "Coin Transaction Details"}
+            </Text>
             
             {selectedTransaction && (
               <View style={{ marginVertical: 15 }}>
                 <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Source:</Text>
+                  <Text style={[styles.detailValue, { color: selectedTransaction.sourceColor || "#38bdf8", fontWeight: "700" }]}>
+                    {selectedTransaction.sourceIcon || "🪙"} {selectedTransaction.sourceLabel || selectedTransaction.type}
+                  </Text>
+                </View>
+                {selectedTransaction.description ? (
+                  <View style={styles.detailRowVertical}>
+                    <Text style={styles.detailLabel}>Details:</Text>
+                    <Text style={[styles.detailValue, { marginTop: 3 }]}>{selectedTransaction.description}</Text>
+                  </View>
+                ) : null}
+                <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Status:</Text>
                   <Text style={[styles.detailValue, { 
                     color: 
-                      selectedTransaction.status === "Paid" ? "#22c55e" : 
+                      selectedTransaction.status === "Paid" || selectedTransaction.status === "Credited" ? "#22c55e" : 
                       selectedTransaction.status === "Refunded" ? "#38bdf8" : 
-                      (selectedTransaction.status === "Rejected" ? "#ef4444" : "#facc15")
+                      (selectedTransaction.status === "Rejected" || selectedTransaction.status === "Deducted" ? "#ef4444" : "#facc15")
                   }]}>
                     {selectedTransaction.status}
                   </Text>
                 </View>
 
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Amount:</Text>
-                  <Text style={[styles.detailValue, { color: "#22c55e", fontWeight: "bold" }]}>
-                    {selectedTransaction.paymentMethod === "PayPal"
-                      ? `$${getUSD(Math.abs(selectedTransaction.coins))} USD (${Math.abs(selectedTransaction.coins)} 🪙)`
-                      : `₹${getINR(Math.abs(selectedTransaction.coins))} (${Math.abs(selectedTransaction.coins)} 🪙)`}
+                  <Text style={styles.detailLabel}>Coins:</Text>
+                  <Text style={[styles.detailValue, { color: selectedTransaction.coins >= 0 ? "#22c55e" : "#ef4444", fontWeight: "bold" }]}>
+                    {selectedTransaction.coins > 0 ? `+${selectedTransaction.coins}` : selectedTransaction.coins} 🪙
                   </Text>
                 </View>
+                {selectedTransaction.balanceAfter !== null && selectedTransaction.balanceAfter !== undefined ? (
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Balance After:</Text>
+                    <Text style={[styles.detailValue, { color: "#38bdf8", fontWeight: "700" }]}>
+                      {selectedTransaction.balanceAfter} 🪙
+                    </Text>
+                  </View>
+                ) : null}
 
                 {selectedTransaction.status === "Paid" && (
                   <>
@@ -1052,7 +1142,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
   },
-  historyType: { color: "#fff", fontWeight: "600" },
+  historyType: { color: "#fff", fontWeight: "700", fontSize: 14 },
+  historyHeaderRow: { flexDirection: "row", alignItems: "center", marginBottom: 2 },
+  historyDesc: { color: "#cbd5e1", fontSize: 12, marginBottom: 2 },
+  historyBalanceAfter: { color: "#94a3b8", fontSize: 11, fontWeight: "600" },
   historyDate: { color: "#9ca3af", fontSize: 11 },
   historyCoins: { fontSize: 16, fontWeight: "700" },
   historyCoinsUnit: {

@@ -22,12 +22,11 @@ import {
 } from "@env";
 
 const LIVE_BANNER_ID = ADMOB_BANNER_ID || "ca-app-pub-2490251867268823/5116361111";
-import { preloadRewardedAds, showRewardedAd, getAvailableAdsCount } from "../ads/RewardedAdManager";
-import { showAppOpenAd } from "../ads/AppOpenManager";
+import { preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 
 const { width } = Dimensions.get("window");
-const DAILY_MAX_ADS = 15;
+const DAILY_MAX_ADS = 20;
 
 // ---------------- MAIN SCREEN ----------------
 export default function WatchScreen({ navigation }) {
@@ -35,6 +34,7 @@ export default function WatchScreen({ navigation }) {
     const [remainingAds, setRemainingAds] = useState(DAILY_MAX_ADS);
     const [isLoadingAd, setIsLoadingAd] = useState(false);
     const [noAdsVisible, setNoAdsVisible] = useState(false);
+    const isClaimingRef = useRef(false);
 
     const getTodayKey = () => "WATCHED_ADS_" + new Date().toISOString().slice(0, 10);
 
@@ -82,29 +82,59 @@ export default function WatchScreen({ navigation }) {
         }
     };
 
-    // Show AppOpen when user enters screen
+    // Refresh balance & quota when user enters Watch & Earn (no AppOpen popup inside Watch & Earn)
     useFocusEffect(
         useCallback(() => {
-            showAppOpenAd();
             fetchBalance();
             loadDailyQuota();
         }, [])
     );
 
     const earnCoins = async () => {
+        if (isClaimingRef.current) return;
+        isClaimingRef.current = true;
         try {
             const { data: { user } } = await supabase.auth.getUser();
             if (!user) return;
 
             const reward = 10;
+            const database = require("@react-native-firebase/database").default;
+
+            // Read latest balance from Firebase / Supabase before crediting so coins are never overwritten
+            let baseBalance = coins;
+            try {
+                const walletSnap = await database().ref(`/wallets/${user.id}/balance`).once("value");
+                if (walletSnap.exists() && walletSnap.val() !== null && walletSnap.val() !== undefined) {
+                    baseBalance = parseFloat(walletSnap.val()) || 0;
+                } else {
+                    const { data: prof } = await supabase
+                        .from("profiles")
+                        .select("wallet_balance")
+                        .eq("id", user.id)
+                        .single();
+                    if (prof) baseBalance = parseFloat(prof.wallet_balance) || 0;
+                }
+            } catch (_) {}
+
             // 🛡️ Atomic Reward via Supabase (F-05)
             const { atomicRewardCoins } = require("../services/supabaseService");
             const rewardRes = await atomicRewardCoins(reward, "Watched rewarded ad");
-            const newBalance = rewardRes.success ? rewardRes.newBalance : (coins + reward);
+            const expectedBalance = baseBalance + reward;
+            const newBalance = rewardRes.success
+                ? Math.max(expectedBalance, parseFloat(rewardRes.newBalance) || expectedBalance)
+                : expectedBalance;
 
-            // Sync to Firebase (for Admin Panel)
+            // Keep Supabase profile synced if Firebase held a higher balance (e.g. admin-added coins)
+            if (!rewardRes.success || (parseFloat(rewardRes.newBalance) || 0) !== newBalance) {
+                await supabase
+                    .from("profiles")
+                    .update({ wallet_balance: newBalance })
+                    .eq("id", user.id)
+                    .catch(() => {});
+            }
+
+            // Sync to Firebase (for Wallet & Admin Panel)
             try {
-                const database = require("@react-native-firebase/database").default;
                 await database().ref(`/wallets/${user.id}`).update({
                     balance: newBalance,
                     lastUpdated: Date.now()
@@ -113,20 +143,22 @@ export default function WatchScreen({ navigation }) {
                 console.warn("Firebase Sync Error:", fbError.message);
             }
 
-            // 2. Log Transaction (Supabase)
-            const { error: tError } = await supabase
-                .from("wallet_transactions")
-                .insert([{
-                    user_id: user.id,
-                    transaction_type: "Ad Reward",
-                    amount: reward,
-                    balance_after: newBalance,
-                    description: "Watched rewarded ad"
-                }]);
+            // Log Transaction in Supabase only if atomicRewardCoins RPC didn't already log it
+            if (!rewardRes.txLogged) {
+                const { error: tError } = await supabase
+                    .from("wallet_transactions")
+                    .insert([{
+                        user_id: user.id,
+                        transaction_type: "Ad Reward",
+                        amount: reward,
+                        balance_after: newBalance,
+                        description: "Watched rewarded ad"
+                    }]);
 
-            if (tError) console.error("Transaction Log Error:", tError.message);
+                if (tError) console.warn("Transaction Log note:", tError.message);
+            }
 
-            // 3. Update daily quota
+            // Update daily quota ONLY for Watch & Earn -> Watch Real Ad & Earn 10 Coins
             const key = getTodayKey();
             const watchedStr = await AsyncStorage.getItem(key);
             const newWatched = parseInt(watchedStr || "0", 10) + 1;
@@ -134,17 +166,20 @@ export default function WatchScreen({ navigation }) {
             setRemainingAds(Math.max(0, DAILY_MAX_ADS - newWatched));
 
             setCoins(newBalance);
-            console.log("💰 Coins Synced to Supabase & Firebase:", newBalance);
+            console.log("💰 Watch & Earn +10 Coins Synced:", newBalance);
         } catch (e) {
             console.log("Earn Coins Error:", e);
+        } finally {
+            isClaimingRef.current = false;
         }
     };
 
     const handleWatchAd = () => {
+        if (isLoadingAd || isClaimingRef.current) return;
         if (remainingAds <= 0) {
             Alert.alert(
                 "Daily Limit Reached 🎉",
-                "You have completed all 15 video ads for today! Come back tomorrow for 15 more ads.",
+                `You have completed all ${DAILY_MAX_ADS} video ads for today! Come back tomorrow for ${DAILY_MAX_ADS} more ads.`,
                 [{ text: "OK" }]
             );
             return;
@@ -224,7 +259,7 @@ export default function WatchScreen({ navigation }) {
                                 style={{ marginRight: 8 }}
                             />
                             <Text style={styles.watchText}>
-                                {remainingAds > 0 ? "Watch Real Ad & Earn 10 Coins" : "Daily Limit Completed (15/15)"}
+                                {remainingAds > 0 ? "Watch Real Ad & Earn 10 Coins" : `Daily Limit Completed (${DAILY_MAX_ADS}/${DAILY_MAX_ADS})`}
                             </Text>
                         </View>
                     )}

@@ -29,8 +29,10 @@
     "emu-36": "emulator -avd Pixel_7_Pro_API_36",
     "studio": "open -a \"Android Studio\"",
     "gerror": "rm -rf android/.gradle android/build android/app/build && cd android && ./gradlew clean && cd .. && npx react-native run-android",
-    "ota": "npx hot-updater deploy -p android -c production",
-    "ota:deploy": "npx hot-updater deploy -p android -c production",
+    "ota": "node scripts/deploy_ota.mjs",
+    "ota:deploy": "node scripts/deploy_ota.mjs",
+    "ota:sync": "node scripts/sync_ota_manifest.mjs",
+    "ota:server:deploy": "node scripts/deploy_ota_server.mjs",
     "ota:console": "npx hot-updater console"
   },
   "dependencies": {

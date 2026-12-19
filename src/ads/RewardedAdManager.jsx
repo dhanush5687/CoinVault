@@ -12,6 +12,7 @@ const LIVE_REWARDED_ID = ADMOB_REWARDED_ID || "ca-app-pub-2490251867268823/39369
 const BUFFER_SIZE = 2;
 let adQueue = [];
 let isPreloading = false;
+let isShowingAd = false;
 let pendingShowRequest = null;
 let pendingTimeoutId = null;
 let lastErrorTime = 0;
@@ -104,13 +105,15 @@ export const preloadRewardedAds = () => {
  */
 const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
   let rewardClaimed = false;
+  isShowingAd = true;
 
   const onEarned = ad.addAdEventListener(
     RewardedAdEventType.EARNED_REWARD,
     reward => {
       onEarned();
-      console.log("🪙 AdMob: Reward Earned Event triggered!");
+      if (rewardClaimed) return;
       rewardClaimed = true;
+      console.log("🪙 AdMob: Reward Earned Event triggered!");
       if (onReward) onReward(reward);
     }
   );
@@ -120,6 +123,7 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
     () => {
       onAdClosed();
       onError();
+      isShowingAd = false;
       console.log("🎬 AdMob: Rewarded Closed");
       if (onClosed) onClosed(rewardClaimed);
       // Immediately preload the next ad
@@ -130,6 +134,7 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
   const onError = ad.addAdEventListener(AdEventType.ERROR, (err) => {
     onAdClosed();
     onError();
+    isShowingAd = false;
     console.log("❌ AdMob: Show Error Event:", err.message);
     if (onNoAds) onNoAds();
     preloadRewardedAds();
@@ -137,11 +142,13 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
 
   try {
     ad.show().catch(e => {
+      isShowingAd = false;
       console.log("❌ AdMob: Show Promise Catch:", e.message);
       if (onNoAds) onNoAds();
       preloadRewardedAds();
     });
   } catch (e) {
+    isShowingAd = false;
     console.log("❌ AdMob: Show Global Catch:", e.message);
     if (onNoAds) onNoAds();
     preloadRewardedAds();
@@ -153,6 +160,10 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
  * If buffer is empty, loads an ad on demand with a safety timeout.
  */
 export const showRewardedAd = (onReward, onNoAds, onClosed) => {
+  if (isShowingAd) {
+    console.log("⚠️ AdMob: Rewarded ad is already showing");
+    return;
+  }
   if (adQueue.length > 0) {
     const ad = adQueue.shift();
     displayAdInstance(ad, onReward, onNoAds, onClosed);

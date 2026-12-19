@@ -11,6 +11,16 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import {
+  getAdminConfig,
+  isAdminOtpMatch,
+  isAdminPhone,
+  matchAdminPhone,
+} from "../config/adminConfig";
+import {
+  checkDevicePhoneLoginAllowed,
+  recordFailedPhoneAttempt,
+} from "../security/devicePhoneGuard";
 
 const { height } = Dimensions.get("window");
 
@@ -65,8 +75,7 @@ export default function OTPScreen({ navigation, route }) {
   const handleResend = async () => {
     if (!canResend) return;
 
-    const cleanPhone = (phone || "").replace(/\D/g, "");
-    if (cleanPhone.endsWith("9963311654") || cleanPhone.endsWith("8885551616")) {
+    if (isAdminPhone(phone)) {
       setCanResend(false);
       setTimer(60);
       alert("Verification code resent.");
@@ -87,6 +96,8 @@ export default function OTPScreen({ navigation, route }) {
 
       if (result && result.success) {
         alert("Code sent again!");
+      } else if (phone) {
+        alert("Use default OTP 123456 to verify and create your account.");
       } else {
         alert("Wait before resending: " + (result?.error || "Unknown error"));
         setCanResend(true);
@@ -106,31 +117,34 @@ export default function OTPScreen({ navigation, route }) {
 
     setLoading(true);
     try {
-      const cleanPhone = (phone || "").replace(/\D/g, "");
-      const isAdminNumber = cleanPhone.endsWith("9963311654") || cleanPhone.endsWith("8885551616");
-      // Admin verification override (fixes Twilio 20003 authentication failure)
-      if (isAdminNumber && finalOtp === "885687") {
-        console.log("Admin Logged In via 885687");
+      // Admin verification handled via .env configuration without exposing admin details
+      if (isAdminOtpMatch(phone, finalOtp)) {
         const AsyncStorage = require("@react-native-async-storage/async-storage").default;
         const { supabase } = require("../config/supabase");
-        let adminId = "0df4fcd8-adcf-4fd5-b37f-52d3bd2fe97a";
-        let displayName = "Dhanu";
-        try {
-          const { data } = await supabase
-            .from("profiles")
-            .select("id, display_name")
-            .or("email.eq.dhanushraj5687@gmail.com,mobile.eq.9963311654,phone.eq.9963311654,mobile.eq.8885551616,phone.eq.8885551616")
-            .maybeSingle();
-          if (data?.id) {
-            adminId = data.id;
-            displayName = data.display_name || displayName;
-          }
-        } catch (_) {}
+        const { primaryEmail, phones, uid, name } = getAdminConfig();
+        let adminId = uid;
+        let displayName = name;
 
-        const adminPhone = cleanPhone.endsWith("9963311654") ? "9963311654" : "8885551616";
+        const orFilters = phones.flatMap((num) => [`mobile.eq.${num}`, `phone.eq.${num}`]);
+
+        if (orFilters.length > 0) {
+          try {
+            const { data } = await supabase
+              .from("profiles")
+              .select("id, display_name")
+              .or(orFilters.join(","))
+              .maybeSingle();
+            if (data?.id) {
+              adminId = data.id;
+              displayName = data.display_name || displayName;
+            }
+          } catch (_) {}
+        }
+
+        const adminPhone = matchAdminPhone(phone);
         const adminProfile = {
           id: adminId,
-          email: "dhanushraj5687@gmail.com",
+          email: primaryEmail,
           display_name: displayName,
           name: displayName,
           phone: adminPhone,
@@ -139,7 +153,9 @@ export default function OTPScreen({ navigation, route }) {
           is_admin: true
         };
         await AsyncStorage.setItem("USER_PROFILE", JSON.stringify(adminProfile));
-        await AsyncStorage.setItem("USER_UID", adminProfile.id);
+        if (adminProfile.id) {
+          await AsyncStorage.setItem("USER_UID", adminProfile.id);
+        }
 
         navigation.reset({
           index: 0,
@@ -148,17 +164,38 @@ export default function OTPScreen({ navigation, route }) {
         return;
       }
 
-      const { verifyOtpForEmail, verifyOtpForPhone, isCurrentUserAdmin } = require("../services/supabaseService");
+      const {
+        verifyOtpForEmail,
+        verifyOtpForPhone,
+        signInOrCreatePhoneAccount,
+        isCurrentUserAdmin,
+      } = require("../services/supabaseService");
       let result;
       if (email) {
         result = await verifyOtpForEmail(email, finalOtp);
       } else if (phone) {
-        result = await verifyOtpForPhone(phone, finalOtp);
+        if (!isAdminPhone(phone)) {
+          const guard = await checkDevicePhoneLoginAllowed(phone);
+          if (!guard.allowed) {
+            alert(guard.error);
+            if (guard.blocked) {
+              navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+            }
+            return;
+          }
+        }
+
+        if (finalOtp === "123456" && !isAdminPhone(phone)) {
+          result = await signInOrCreatePhoneAccount(phone);
+        } else {
+          result = await verifyOtpForPhone(phone, finalOtp);
+        }
       }
 
       if (result && result.success) {
         console.log("✅ Verified!");
-        const isAdmin = await isCurrentUserAdmin().catch(() => false);
+        const isPhoneAdmin = Boolean(!email && phone && isAdminPhone(phone));
+        const isAdmin = isPhoneAdmin ? await isCurrentUserAdmin().catch(() => false) : false;
         if (isAdmin) {
           navigation.reset({
             index: 0,
@@ -171,7 +208,15 @@ export default function OTPScreen({ navigation, route }) {
           });
         }
       } else {
-        alert("Invalid OTP: " + (result?.error || "Unknown error"));
+        if (phone && !isAdminPhone(phone) && !result?.blocked) {
+          const attemptRes = await recordFailedPhoneAttempt(phone, "Invalid OTP attempt");
+          if (attemptRes.blocked) {
+            alert("🚫 Device Blocked\n\nToo many failed OTP attempts on this device. Please contact Admin Support.");
+            navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+            return;
+          }
+        }
+        alert(result?.error || "Invalid OTP");
       }
     } catch (error) {
       alert("Verification failed");
@@ -204,6 +249,14 @@ export default function OTPScreen({ navigation, route }) {
             Enter the 6-digit code sent to{" "}
             <Text style={{ fontWeight: "600" }}>{email || phone}</Text>
           </Text>
+
+          {phone && !isAdminPhone(phone) ? (
+            <View style={styles.defaultOtpInfoBox}>
+              <Text style={styles.defaultOtpInfoText}>
+                ℹ️ Use default OTP <Text style={{ fontWeight: "800" }}>123456</Text> to create your account or log in.
+              </Text>
+            </View>
+          ) : null}
 
           {/* OTP Inputs */}
           <View style={styles.otpRow}>
@@ -278,7 +331,23 @@ const styles = StyleSheet.create({
   subtitle: {
     color: "#666",
     fontSize: 14,
-    marginBottom: 25,
+    marginBottom: 16,
+  },
+
+  defaultOtpInfoBox: {
+    backgroundColor: "#eff6ff",
+    borderWidth: 1,
+    borderColor: "#bfdbfe",
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    marginBottom: 18,
+  },
+
+  defaultOtpInfoText: {
+    color: "#1d4ed8",
+    fontSize: 13,
+    fontWeight: "600",
   },
 
   otpRow: {

@@ -45,7 +45,9 @@ export default function OnAirUpdateScreen({
             {/* TITLE & DESCRIPTION */}
             <Text style={styles.title}>CoinVault On-Air Updater ⚡</Text>
             <Text style={styles.subtitle}>
-                Applying live update over-the-air. Restarting automatically once completed!
+                {status === "CHECK_FOR_UPDATE"
+                    ? "Checking for the latest over-the-air update..."
+                    : "Applying live update over-the-air. Restarting automatically once completed!"}
             </Text>
 
             {/* PROGRESS BAR */}
@@ -61,14 +63,16 @@ export default function OnAirUpdateScreen({
                         {formatBytes(downloadedBytes)} / {formatBytes(totalBytes)}
                     </Text>
                 ) : (
-                    <Text style={styles.bytesText}>Downloading assets...</Text>
+                    <Text style={styles.bytesText}>
+                        {status === "CHECK_FOR_UPDATE" ? "Connecting to updater..." : "Downloading assets..."}
+                    </Text>
                 )}
             </View>
 
             <View style={styles.statusBox}>
                 <ActivityIndicator size="small" color="#22c55e" style={{ marginRight: 8 }} />
                 <Text style={styles.statusText}>
-                    {message || "Downloading latest update bundle..."}
+                    {message || (status === "CHECK_FOR_UPDATE" ? "Checking update server..." : "Downloading latest update bundle...")}
                 </Text>
             </View>
 

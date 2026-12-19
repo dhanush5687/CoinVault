@@ -1,4 +1,51 @@
 import { supabase } from '../config/supabase';
+import { isAdminPhone } from '../config/adminConfig';
+import { SUPABASE_ANON_KEY } from '@env';
+import {
+  bindDeviceToPhone,
+  checkDevicePhoneLoginAllowed,
+} from '../security/devicePhoneGuard';
+import { flushScreenTime } from './screenTimeService';
+
+const normalizePhoneAccount = (rawPhone) => {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  const normalizedDigits = digits.length === 10 ? `91${digits}` : digits;
+  const shortMobile = digits.length >= 10 ? digits.slice(-10) : digits;
+  return {
+    normalizedDigits,
+    shortMobile,
+    displayPhone: `+${normalizedDigits}`,
+    email: `phone.${normalizedDigits}@coinvault.com`,
+  };
+};
+
+const derivePhoneAuthSecret = (normalizedDigits) => {
+  const CryptoJS = require('crypto-js');
+  const keySlice = String(SUPABASE_ANON_KEY || 'coinvault').slice(0, 16);
+  return CryptoJS.SHA256(`${normalizedDigits}:${keySlice}:cv_phone_v1`).toString();
+};
+
+const syncFirebaseUserSession = async (userId, fields, options = {}) => {
+  if (!userId) return;
+  try {
+    const { getDatabase, ref, update, increment } = require("@react-native-firebase/database");
+    const payload = { uid: userId };
+    Object.keys(fields).forEach((key) => {
+      if (fields[key] !== undefined) {
+        payload[key] = fields[key];
+      }
+    });
+    if (options.incrementLogin) {
+      payload.loginCount = increment(1);
+    }
+    if (options.incrementLogout) {
+      payload.logoutCount = increment(1);
+    }
+    await update(ref(getDatabase(), `/users/${userId}`), payload);
+  } catch (err) {
+    console.warn("Firebase session sync note:", err.message);
+  }
+};
 
 // ==================== PASSWORD AUTH ====================
 
@@ -51,13 +98,19 @@ export const signUpWithEmail = async (email, password, name) => {
       try {
         const { getDatabase, ref, set } = require("@react-native-firebase/database");
         const db = getDatabase();
+        const nowIso = new Date().toISOString();
         await set(ref(db, `/users/${data.user.id}`), {
           id: data.user.id,
           uid: data.user.id,
           name: name || (email ? email.split('@')[0] : 'User'),
           email: email,
-          createdAt: new Date().toISOString(),
-          lastLogin: new Date().toISOString()
+          createdAt: data.user.created_at || nowIso,
+          lastLogin: nowIso,
+          lastActive: nowIso,
+          loginCount: 1,
+          logoutCount: 0,
+          isLoggedIn: true,
+          authStatus: "Logged In",
         });
         await set(ref(db, `/wallets/${data.user.id}`), {
           balance: 0,
@@ -85,6 +138,27 @@ export const signInWithEmail = async (email, password) => {
     });
 
     if (error) throw error;
+    if (data?.user) {
+      try {
+        const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+        await AsyncStorage.removeItem('USER_PROFILE');
+        await AsyncStorage.removeItem('USER_UID');
+      } catch (_) {}
+
+      const nowIso = new Date().toISOString();
+      await syncFirebaseUserSession(
+        data.user.id,
+        {
+          email: data.user.email || email,
+          createdAt: data.user.created_at,
+          lastLogin: nowIso,
+          lastActive: nowIso,
+          isLoggedIn: true,
+          authStatus: "Logged In",
+        },
+        { incrementLogin: true }
+      );
+    }
     return { success: true, user: data.user };
   } catch (error) {
     return { success: false, error: error.message };
@@ -151,6 +225,7 @@ export const verifyOtpForPhone = async (phone, token) => {
     if (error) throw error;
 
     if (data?.user) {
+      await bindDeviceToPhone(data.user.id, phone);
       try {
         await supabase
           .from('profiles')
@@ -161,17 +236,162 @@ export const verifyOtpForPhone = async (phone, token) => {
             updated_at: new Date().toISOString()
           }, { onConflict: 'id' });
 
-        const { getDatabase, ref, update } = require("@react-native-firebase/database");
-        await update(ref(getDatabase(), `/users/${data.user.id}`), {
-          id: data.user.id,
-          uid: data.user.id,
-          mobile: phone,
-          lastLogin: new Date().toISOString()
-        });
+        const nowIso = new Date().toISOString();
+        await syncFirebaseUserSession(
+          data.user.id,
+          {
+            id: data.user.id,
+            mobile: phone,
+            createdAt: data.user.created_at,
+            lastLogin: nowIso,
+            lastActive: nowIso,
+            isLoggedIn: true,
+            authStatus: "Logged In",
+          },
+          { incrementLogin: true }
+        );
       } catch (_) {}
     }
 
     return { success: true, session: data.session, user: data.user };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+};
+
+/**
+ * Create or Sign In a user account using Phone Number + Default OTP fallback
+ */
+export const signInOrCreatePhoneAccount = async (rawPhone) => {
+  try {
+    const guard = await checkDevicePhoneLoginAllowed(rawPhone);
+    if (!guard.allowed) {
+      return { success: false, blocked: guard.blocked, error: guard.error };
+    }
+
+    const { normalizedDigits, shortMobile, displayPhone, email } = normalizePhoneAccount(rawPhone);
+    if (!normalizedDigits || normalizedDigits.length < 10) {
+      return { success: false, error: 'Please enter a valid 10-digit phone number.' };
+    }
+
+    const password = derivePhoneAuthSecret(normalizedDigits);
+    const nowIso = new Date().toISOString();
+
+    let { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    let isNewUser = false;
+
+    if (error && (error.message || '').toLowerCase().includes('invalid login credentials')) {
+      const signUpRes = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            display_name: `User ${shortMobile.slice(-4)}`,
+            mobile: shortMobile,
+            phone: displayPhone,
+            auth_type: 'phone_otp',
+          },
+        },
+      });
+      if (signUpRes.error) throw signUpRes.error;
+      data = signUpRes.data;
+      isNewUser = true;
+    } else if (error) {
+      throw error;
+    }
+
+    if (!data?.user) {
+      throw new Error('Could not create or sign into account.');
+    }
+
+    try {
+      const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+      await AsyncStorage.removeItem('USER_PROFILE');
+      await AsyncStorage.removeItem('USER_UID');
+    } catch (_) {}
+
+    if (!data?.session) {
+      const retry = await supabase.auth.signInWithPassword({ email, password });
+      if (retry.error || !retry.data?.session) {
+        throw new Error('Account setup pending confirmation. Please try again.');
+      }
+      data = retry.data;
+    }
+
+    const userId = data.user.id;
+    let resolvedName = `User ${shortMobile.slice(-4)}`;
+
+    try {
+      const { data: existingProf } = await supabase
+        .from('profiles')
+        .select('id, display_name, mobile, phone, wallet_balance')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (existingProf) {
+        if (existingProf.display_name) resolvedName = existingProf.display_name;
+        await supabase
+          .from('profiles')
+          .update({
+            phone: existingProf.phone || displayPhone,
+            mobile: existingProf.mobile || shortMobile,
+            last_active_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('id', userId);
+      } else {
+        await supabase
+          .from('profiles')
+          .upsert({
+            id: userId,
+            display_name: resolvedName,
+            email,
+            phone: displayPhone,
+            mobile: shortMobile,
+            wallet_balance: 0,
+            updated_at: nowIso,
+          }, { onConflict: 'id' });
+      }
+    } catch (profErr) {
+      console.warn('Phone profile sync note:', profErr.message);
+    }
+
+    try {
+      const database = require('@react-native-firebase/database').default;
+      const userSnap = await database().ref(`/users/${userId}`).once('value');
+      const existingFbUser = userSnap.exists() ? userSnap.val() : null;
+
+      await syncFirebaseUserSession(
+        userId,
+        {
+          id: userId,
+          name: existingFbUser?.name || resolvedName,
+          email: existingFbUser?.email || email,
+          mobile: shortMobile,
+          createdAt: existingFbUser?.createdAt || data.user.created_at || nowIso,
+          lastLogin: nowIso,
+          lastActive: nowIso,
+          ...(existingFbUser?.logoutCount === undefined ? { logoutCount: 0 } : {}),
+          isLoggedIn: true,
+          authStatus: 'Logged In',
+        },
+        { incrementLogin: true }
+      );
+
+      const walletSnap = await database().ref(`/wallets/${userId}`).once('value');
+      if (!walletSnap.exists()) {
+        await database().ref(`/wallets/${userId}`).set({
+          balance: 0,
+          lastUpdated: Date.now(),
+        });
+      }
+    } catch (fbErr) {
+      console.warn('Firebase phone sync note:', fbErr.message);
+    }
+
+    await bindDeviceToPhone(userId, rawPhone);
+
+    return { success: true, session: data.session, user: data.user, isNewUser };
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -200,14 +420,21 @@ export const verifyOtpForEmail = async (email, token) => {
             updated_at: new Date().toISOString()
           }, { onConflict: 'id' });
 
-        const { getDatabase, ref, update } = require("@react-native-firebase/database");
-        await update(ref(getDatabase(), `/users/${data.user.id}`), {
-          id: data.user.id,
-          uid: data.user.id,
-          email: email,
-          name: email.split('@')[0],
-          lastLogin: new Date().toISOString()
-        });
+        const nowIso = new Date().toISOString();
+        await syncFirebaseUserSession(
+          data.user.id,
+          {
+            id: data.user.id,
+            email: email,
+            name: email.split('@')[0],
+            createdAt: data.user.created_at,
+            lastLogin: nowIso,
+            lastActive: nowIso,
+            isLoggedIn: true,
+            authStatus: "Logged In",
+          },
+          { incrementLogin: true }
+        );
       } catch (_) {}
     }
 
@@ -268,20 +495,42 @@ export const deleteAccount = async () => {
     return { success: false, error: error.message };
   }
 };
+const fetchJsonWithTimeout = async (url, timeoutMs = 5000) => {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const resp = await fetch(url, controller ? { signal: controller.signal } : undefined);
+    if (!resp.ok) return null;
+    return await resp.json();
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+};
+
 /**
  * Sync User Activity (IP, Location, Status)
  */
 export const syncUserActivity = async () => {
   try {
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    const user = sessionData?.session?.user;
     if (!user) return;
+
+    // Do not recreate or overwrite an account that admin marked deleted
+    try {
+      const database = require("@react-native-firebase/database").default;
+      const existingSnap = await database().ref(`/users/${user.id}`).once("value");
+      if (existingSnap.exists() && existingSnap.val()?.deleted === true) {
+        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        return;
+      }
+    } catch (_) {}
 
     // 1. Fetch IP and Approx Location
     let ipData = { ip: "N/A", latitude: 0, longitude: 0, city: "N/A", country: "India", countryCode: "IN" };
     try {
       // Primary: ipwho.is
-      const resp = await fetch('https://ipwho.is/');
-      const json = await resp.json();
+      const json = await fetchJsonWithTimeout('https://ipwho.is/', 5000);
       if (json && json.success) {
           ipData = {
               ip: json.ip,
@@ -293,8 +542,7 @@ export const syncUserActivity = async () => {
           };
       } else {
           // Fallback: freeipapi.com
-          const resp2 = await fetch('https://freeipapi.com/api/json');
-          const json2 = await resp2.json();
+          const json2 = await fetchJsonWithTimeout('https://freeipapi.com/api/json', 5000);
           if (json2) {
               ipData = {
                   ip: json2.ipAddress,
@@ -307,7 +555,7 @@ export const syncUserActivity = async () => {
           }
       }
     } catch (e) { 
-        console.log("IP Fetch Error:", e); 
+        console.log("IP Fetch note:", e?.message || e); 
     }
 
     const DeviceInfo = require("react-native-device-info").default;
@@ -337,7 +585,7 @@ export const syncUserActivity = async () => {
     // Fetch user profile from Supabase to enrich Firebase record
     let userProfile = null;
     try {
-      const { data: p } = await supabase.from('profiles').select('display_name, mobile, phone, upi_id, country').eq('id', user.id).single();
+      const { data: p } = await supabase.from('profiles').select('*').eq('id', user.id).single();
       userProfile = p;
     } catch (_) {}
 
@@ -345,32 +593,29 @@ export const syncUserActivity = async () => {
     const resolvedMobile = userProfile?.mobile || userProfile?.phone || "N/A";
     const resolvedUpi = userProfile?.upi_id || "N/A";
     const finalCountry = isIndianCarrier ? "India" : (userProfile?.country || detectedCountry);
+    const createdAt = userProfile?.created_at || user.created_at;
+    const resolvedLastLogin = user.last_sign_in_at || userProfile?.last_login || lastActive;
 
     // 2. Update Firebase
     // We use the UUID (user.id) as the primary key for new users.
     const { getDatabase, ref, update } = require("@react-native-firebase/database");
     const db = getDatabase();
     const userPayload = {
+      uid: user.id,
       lastActive,
       deviceInfo,
-      lastLogin: lastActive,
+      lastLogin: resolvedLastLogin,
+      isLoggedIn: true,
+      authStatus: "Logged In",
       name: resolvedName,
       email: user.email || "",
       mobile: resolvedMobile,
       upi: resolvedUpi,
-      country: finalCountry
+      country: finalCountry,
+      ...(createdAt ? { createdAt } : {}),
     };
 
     await update(ref(db, `/users/${user.id}`), userPayload);
-
-    // Also update by deviceId for backward compatibility in Admin Panel if needed
-    const devId = await DeviceInfo.getUniqueId();
-    if (devId && devId !== user.id) {
-        await update(ref(db, `/users/${devId}`), {
-           ...userPayload,
-           linkedUuid: user.id
-        });
-    }
 
     // 3. Update Supabase Profile
     await supabase.from('profiles').update({
@@ -388,6 +633,21 @@ export const syncUserActivity = async () => {
  */
 export const signOut = async () => {
   try {
+    await flushScreenTime({ resetSession: true });
+    const { data: { user } } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+    if (user?.id) {
+      const nowIso = new Date().toISOString();
+      await syncFirebaseUserSession(
+        user.id,
+        {
+          lastLogout: nowIso,
+          isLoggedIn: false,
+          authStatus: "Logged Out",
+        },
+        { incrementLogout: true }
+      );
+    }
+
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
     return { success: true };
@@ -403,16 +663,15 @@ export const isCurrentUserAdmin = async () => {
   try {
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
-      if (user.phone?.includes("9963311654") || user.phone?.includes("8885551616") || user.email === "dhanushraj5687@gmail.com" || user.email === "nanil5687@gmail.com" || user.user_metadata?.is_admin === true) {
-        return true;
-      }
+      // Strictly allow admin only when the signed-in phone matches .env ADMIN_PHONES
+      return isAdminPhone(user.phone);
     }
 
     const AsyncStorage = require("@react-native-async-storage/async-storage").default;
     const cached = await AsyncStorage.getItem("USER_PROFILE");
     if (cached) {
       const p = JSON.parse(cached);
-      if (p.mobile?.includes("9963311654") || p.mobile?.includes("8885551616") || p.phone?.includes("9963311654") || p.phone?.includes("8885551616") || p.email === "dhanushraj5687@gmail.com" || p.role === "admin" || p.is_admin === true || p.id === "0df4fcd8-adcf-4fd5-b37f-52d3bd2fe97a") {
+      if (p.role === "admin" && isAdminPhone(p.phone || p.mobile)) {
         return true;
       }
     }
@@ -438,7 +697,7 @@ export const atomicRewardCoins = async (amount, reason) => {
     });
 
     if (!rpcErr && rpcData?.success) {
-      return { success: true, newBalance: rpcData.new_balance };
+      return { success: true, newBalance: rpcData.new_balance, txLogged: true };
     }
 
     // Fallback: Fetch fresh balance and increment safely
@@ -459,7 +718,7 @@ export const atomicRewardCoins = async (amount, reason) => {
       .update({ wallet_balance: newBal })
       .eq('id', user.id);
 
-    return { success: true, newBalance: newBal };
+    return { success: true, newBalance: newBal, txLogged: false };
   } catch (e) {
     console.log("atomicRewardCoins error:", e);
     return { success: false, error: e.message };

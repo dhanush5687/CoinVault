@@ -223,7 +223,7 @@ export default function HomeScreen({ navigation }) {
                 {/* Top Ways To Win */}
                 <Text style={styles.sectionTitle}>Top ways to win</Text>
                 <View style={styles.topWinRow}>
-                    <TouchableOpacity style={styles.winCard} onPress={comingSoon}>
+                    <TouchableOpacity style={styles.winCard} onPress={() => navigation.navigate("PlayGames")}>
                         <MaterialCommunityIcons name="controller" size={28} color="#38bdf8" />
                         <Text style={styles.winText}>Play Game</Text>
                     </TouchableOpacity>
@@ -269,7 +269,7 @@ export default function HomeScreen({ navigation }) {
                                 <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
                                     <MaterialCommunityIcons name="lightning-bolt" size={14} color="#facc15" />
                                     <Text style={styles.gameSub}>
-                                        +1 Correct • <Text style={{ color: "#ef4444", fontWeight: "700" }}>-1 Wrong</Text> • 35s Timer
+                                        +2 Correct • <Text style={{ color: "#ef4444", fontWeight: "700" }}>-1 Wrong</Text> • 35s Timer
                                     </Text>
                                 </View>
                                 <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>

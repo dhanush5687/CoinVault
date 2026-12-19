@@ -21,7 +21,15 @@ import database from "@react-native-firebase/database";
 import Clipboard from "@react-native-clipboard/clipboard";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { supabase } from "../config/supabase";
+import { signOut } from "../services/supabaseService";
 import { getQuizConfig, saveQuizConfig, fetchQuestionsFromApi } from "../services/quizService";
+import {
+    GAME_DEFINITIONS,
+    DEFAULT_GAMES_CONFIG,
+    getGamesConfig,
+    saveGamesConfig,
+} from "../services/gameService";
+import { formatScreenTime, getLocalDateKey } from "../services/screenTimeService";
 import {
     getInstalledVersionInfo,
     getAppVersionConfig,
@@ -31,11 +39,151 @@ import {
     compareVersions,
 } from "../services/appUpdateService";
 
+const classifyAdminTxSource = (t) => {
+    const type = String(t?.transaction_type || "").toLowerCase();
+    const desc = String(t?.description || "").toLowerCase();
+    const amt = parseInt(t?.amount, 10) || 0;
+
+    if (type.includes("refund") || desc.includes("refund")) {
+        return { key: "refund", icon: "↩️", label: "Withdrawal Refund", color: "#38bdf8" };
+    }
+    if (type.includes("withdraw")) {
+        return { key: "withdraw", icon: "💸", label: "Withdrawal", color: "#f87171" };
+    }
+    if (type.includes("quiz") || desc.includes("quiz")) {
+        if (amt < 0 || type.includes("penalty") || desc.includes("wrong") || desc.includes("penalty")) {
+            return { key: "quiz_penalty", icon: "⚠️", label: "Quiz Penalty (-)", color: "#ef4444" };
+        }
+        return { key: "quiz_reward", icon: "🧠", label: "Quiz Reward (+)", color: "#22c55e" };
+    }
+    if (type.includes("admin") || type.includes("manual") || desc.includes("admin") || desc.includes("edit")) {
+        return { key: "admin", icon: "👑", label: "Admin Added", color: "#facc15" };
+    }
+    if (type.includes("game") || desc.includes("game complete") || desc.includes("completed ")) {
+        return { key: "game", icon: "🎮", label: "Play Games Reward", color: "#ec4899" };
+    }
+    if (type.includes("daily") || desc.includes("daily") || desc.includes("spin") || desc.includes("bonus")) {
+        return { key: "daily", icon: "🎁", label: "Daily Spin Bonus", color: "#f59e0b" };
+    }
+    if (type.includes("ad reward") || type.includes("rewarded ad") || desc.includes("watched") || desc.includes("rewarded ad") || desc.includes("ad reward")) {
+        return { key: "watch", icon: "📺", label: "Watch & Earn Ad", color: "#38bdf8" };
+    }
+    return { key: "other", icon: "🪙", label: t?.transaction_type || "Other Credit", color: "#94a3b8" };
+};
+
+const summarizeCoinSources = (txList, fbAdminCoins, currentBalance, totalWithdrawnCoins) => {
+    let watchCoins = 0;
+    let watchCount = 0;
+    let dailyBonusCoins = 0;
+    let dailyBonusCount = 0;
+    let quizRewardCoins = 0;
+    let quizRewardCount = 0;
+    let quizPenaltyCoins = 0;
+    let quizPenaltyCount = 0;
+    let loggedAdminCoins = 0;
+    let loggedAdminCount = 0;
+    let gameCoins = 0;
+    let gameCount = 0;
+    let refundCoins = 0;
+    let otherCoins = 0;
+
+    (txList || []).forEach((t) => {
+        const amt = parseInt(t.amount, 10) || 0;
+        const src = classifyAdminTxSource(t);
+        if (src.key === "watch") {
+            watchCoins += amt;
+            watchCount += 1;
+        } else if (src.key === "daily") {
+            dailyBonusCoins += amt;
+            dailyBonusCount += 1;
+        } else if (src.key === "game") {
+            gameCoins += amt;
+            gameCount += 1;
+        } else if (src.key === "quiz_reward") {
+            quizRewardCoins += Math.max(0, amt);
+            quizRewardCount += 1;
+        } else if (src.key === "quiz_penalty") {
+            quizPenaltyCoins += Math.abs(amt);
+            quizPenaltyCount += 1;
+        } else if (src.key === "admin") {
+            loggedAdminCoins += amt;
+            loggedAdminCount += 1;
+        } else if (src.key === "refund") {
+            refundCoins += amt;
+        } else if (amt > 0) {
+            otherCoins += amt;
+        }
+    });
+
+    const quizCoins = quizRewardCoins - quizPenaltyCoins;
+    const quizCount = quizRewardCount + quizPenaltyCount;
+    const adminCoins = Math.max(loggedAdminCoins, parseInt(fbAdminCoins || 0, 10) || 0);
+    const adminCount = Math.max(loggedAdminCount, adminCoins > 0 ? 1 : 0);
+    const loggedTasksTotal = watchCoins + dailyBonusCoins + gameCoins + quizCoins + adminCoins + otherCoins;
+    const totalEarnedCoins = Math.max(loggedTasksTotal, (parseFloat(currentBalance) || 0) + (parseFloat(totalWithdrawnCoins) || 0));
+
+    if (totalEarnedCoins > loggedTasksTotal) {
+        const diff = totalEarnedCoins - loggedTasksTotal;
+        if (watchCoins === 0 && diff > 0) {
+            watchCoins = diff;
+            watchCount = Math.floor(diff / 10);
+        } else {
+            otherCoins += diff;
+        }
+    }
+
+    return {
+        watchCoins,
+        watchCount,
+        dailyBonusCoins,
+        dailyBonusCount,
+        gameCoins,
+        gameCount,
+        quizCoins,
+        quizCount,
+        quizRewardCoins,
+        quizRewardCount,
+        quizPenaltyCoins,
+        quizPenaltyCount,
+        adminCoins,
+        adminCount,
+        refundCoins,
+        otherCoins,
+        totalEarnedCoins,
+    };
+};
+
+const isVisibleAdminUserRecord = (val, usersMap, nowMs = Date.now()) => {
+    if (!val || typeof val !== "object" || val.deleted === true) return false;
+    const hasIdentity = Boolean(
+        (val.email && val.email !== "N/A") ||
+        (val.name && val.name !== "No Name") ||
+        (val.mobile && val.mobile !== "N/A")
+    );
+    // Hide legacy empty device-mirror nodes (e.g. linkedUuid with no name/email/mobile)
+    if (val.linkedUuid && !hasIdentity && !val.isDeviceGuard) {
+        return false;
+    }
+    if (val.isDeviceGuard === true) {
+        if (val.linkedUuid && usersMap?.[val.linkedUuid] && usersMap[val.linkedUuid]?.deleted !== true) {
+            return false;
+        }
+        if (!val.email && !val.name) {
+            const until = parseInt(val.phoneLoginBlockedUntil || 0, 10) || 0;
+            return Boolean(val.phoneLoginBlocked === true || until > nowMs);
+        }
+    }
+    return true;
+};
+
 export default function AdminPanelScreen({ navigation }) {
     const [activeTab, setActiveTab] = useState("Pending");
     const [data, setData] = useState([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
+    const [userCounts, setUserCounts] = useState({ total: 0, active: 0, recent: 0, inactive: 0, blocked: 0, duplicates: 0, totalLogins: 0, totalLogouts: 0, totalScreenTimeSeconds: 0 });
+    const [userFilter, setUserFilter] = useState("all"); // "all" | "active" | "inactive" | "duplicates" | "blocked"
+    const [selectedDuplicateIds, setSelectedDuplicateIds] = useState([]);
 
     // Modal States
     const [modalVisible, setModalVisible] = useState(false);
@@ -105,6 +253,13 @@ export default function AdminPanelScreen({ navigation }) {
     const [checkingPlayStore, setCheckingPlayStore] = useState(false);
     const [playStoreLiveVer, setPlayStoreLiveVer] = useState(null);
 
+    // Games Control State
+    const [gamesEnabledInput, setGamesEnabledInput] = useState(true);
+    const [gamesRewardInput, setGamesRewardInput] = useState(String(DEFAULT_GAMES_CONFIG.rewardCoins));
+    const [gamesDailyMaxInput, setGamesDailyMaxInput] = useState(String(DEFAULT_GAMES_CONFIG.dailyMaxRewards));
+    const [gamesToggleMap, setGamesToggleMap] = useState({ ...DEFAULT_GAMES_CONFIG.games });
+    const [gamesSaving, setGamesSaving] = useState(false);
+
     // 🛡️ Enforce Server-Side Admin Authorization (F-12)
     useEffect(() => {
         let isMounted = true;
@@ -126,10 +281,37 @@ export default function AdminPanelScreen({ navigation }) {
             }
         };
         verifyAdmin();
+        database().ref("/users").once("value").then((snap) => {
+            if (!isMounted || !snap.exists()) return;
+            const usersVal = snap.val() || {};
+            const nowMs = Date.now();
+            const entries = Object.values(usersVal).filter((u) => isVisibleAdminUserRecord(u, usersVal, nowMs));
+            const total = entries.length;
+            const blocked = entries.filter((u) => {
+                const until = parseInt(u?.phoneLoginBlockedUntil || 0, 10) || 0;
+                return Boolean(u?.phoneLoginBlocked === true || until > nowMs);
+            }).length;
+            const totalLogins = entries.reduce((sum, u) => {
+                const count = u.loginCount !== undefined && u.loginCount !== null ? parseInt(u.loginCount, 10) || 0 : (u.lastLogin || u.lastActive ? 1 : 0);
+                return sum + Math.max(0, count);
+            }, 0);
+            const totalLogouts = entries.reduce((sum, u) => {
+                const count = u.logoutCount !== undefined && u.logoutCount !== null ? parseInt(u.logoutCount, 10) || 0 : (u.lastLogout ? 1 : 0);
+                return sum + Math.max(0, count);
+            }, 0);
+            setUserCounts((prev) => ({
+                ...prev,
+                total: prev.total || total,
+                blocked: prev.total === 0 ? blocked : prev.blocked,
+                totalLogins: prev.total === 0 ? totalLogins : prev.totalLogins,
+                totalLogouts: prev.total === 0 ? totalLogouts : prev.totalLogouts,
+            }));
+        }).catch(() => {});
         return () => { isMounted = false; };
     }, []);
 
     useEffect(() => {
+        setSelectedDuplicateIds([]);
         fetchData();
     }, [activeTab]);
 
@@ -196,8 +378,19 @@ export default function AdminPanelScreen({ navigation }) {
                 const config = await getQuizConfig();
                 setQuizApiUrl(config.apiUrl || "");
                 setQuizUseApi(!!config.useApi);
-                setQuizRewardPoints(String(typeof config.rewardPoints === "number" ? config.rewardPoints : 1));
+                setQuizRewardPoints(String(typeof config.rewardPoints === "number" ? config.rewardPoints : 2));
                 setQuizPenaltyPoints(String(typeof config.penaltyPoints === "number" ? config.penaltyPoints : 1));
+                setLoading(false);
+                setRefreshing(false);
+                return;
+            }
+
+            if (activeTab === "Games") {
+                const gCfg = await getGamesConfig();
+                setGamesEnabledInput(gCfg.enabled !== false);
+                setGamesRewardInput(String(gCfg.rewardCoins ?? 10));
+                setGamesDailyMaxInput(String(gCfg.dailyMaxRewards ?? 0));
+                setGamesToggleMap({ ...DEFAULT_GAMES_CONFIG.games, ...(gCfg.games || {}) });
                 setLoading(false);
                 setRefreshing(false);
                 return;
@@ -210,7 +403,7 @@ export default function AdminPanelScreen({ navigation }) {
                 return;
             }
 
-            if (activeTab === "Users") {
+            if (activeTab === "Users" || activeTab === "Blocked" || activeTab === "Duplicates") {
                 const usersSnap = await database().ref("/users").once("value");
                 const walletsSnap = await database().ref("/wallets").once("value");
                 const withdrawSnap = await database().ref("/withdraw_requests").once("value");
@@ -220,12 +413,12 @@ export default function AdminPanelScreen({ navigation }) {
                     const walletsObj = walletsSnap.exists() ? walletsSnap.val() : {};
                     const withdrawObj = withdrawSnap.exists() ? withdrawSnap.val() : {};
 
-                    // Also fetch Supabase profiles to enrich any missing fields (name, mobile, upi, country)
+                    // Also fetch Supabase profiles to enrich any missing fields (name, mobile, upi, country, timestamps)
                     let supabaseProfiles = {};
                     try {
                         const { data: profiles } = await supabase
                             .from("profiles")
-                            .select("id, display_name, mobile, phone, upi_id, email, country, avatar_data");
+                            .select("*");
                         if (profiles) {
                             profiles.forEach(p => {
                                 supabaseProfiles[p.id] = p;
@@ -259,8 +452,15 @@ export default function AdminPanelScreen({ navigation }) {
                         if (txData) allWalletTransactions = txData;
                     } catch (_) {}
 
-                    const usersList = Object.keys(usersObj).map((key) => {
+                    const nowMs = Date.now();
+                    const usersList = Object.keys(usersObj).filter((key) => {
+                        return isVisibleAdminUserRecord(usersObj[key], usersObj, nowMs);
+                    }).map((key) => {
                         const val = usersObj[key];
+                        const devKey = val.deviceInfo?.deviceId || val.deviceId || val.guardDeviceId;
+                        const linkedGuard = (devKey && usersObj[devKey]?.isDeviceGuard)
+                            ? usersObj[devKey]
+                            : null;
                         const walletData = walletsObj[key] || {};
                         const sp = supabaseProfiles[key] || {};
                         const upiCandidate = val.upi || sp.upi_id || val.upi_id || userToUpi[key] || (val.mobile && userToUpi[val.mobile]) || "N/A";
@@ -312,73 +512,114 @@ export default function AdminPanelScreen({ navigation }) {
                             return false;
                         });
 
-                        // 4. Breakdown of coin sources from logged transactions
-                        let loggedWatchCoins = 0;
-                        let loggedWatchCount = 0;
-                        let loggedDailyCoins = 0;
-                        let loggedDailyCount = 0;
-                        let loggedQuizCoins = 0;
-                        let loggedQuizCount = 0;
-                        let loggedAdminCoins = 0;
-                        let loggedRefundCoins = 0;
-
-                        userTransactions.forEach(t => {
-                            const amt = parseInt(t.amount) || 0;
-                            const type = (t.transaction_type || "").toLowerCase();
-                            const desc = (t.description || "").toLowerCase();
-
-                            if (type.includes("ad") || desc.includes("watched") || desc.includes("rewarded ad") || desc.includes("ad reward")) {
-                                loggedWatchCoins += amt;
-                                loggedWatchCount += 1;
-                            } else if (type.includes("daily") || desc.includes("daily") || desc.includes("spin") || desc.includes("bonus")) {
-                                loggedDailyCoins += amt;
-                                loggedDailyCount += 1;
-                            } else if (type.includes("quiz") || desc.includes("quiz")) {
-                                loggedQuizCoins += amt;
-                                loggedQuizCount += 1;
-                            } else if (type.includes("admin") || type.includes("manual") || desc.includes("admin") || desc.includes("edit")) {
-                                loggedAdminCoins += amt;
-                            } else if (type.includes("refund") || desc.includes("refund")) {
-                                loggedRefundCoins += amt;
-                            }
-                        });
-
-                        const loggedTasksTotal = loggedWatchCoins + loggedDailyCoins + loggedQuizCoins + loggedAdminCoins;
-
-                        // 🌟 EXACT FINANCIAL RECONCILIATION:
-                        // Total Lifetime Earned is ALWAYS Current Balance + Total Paid Out + Total Pending
-                        // (So Total Earned and Balance + Withdrawn always match 100%)
+                        // 4. Breakdown of coin sources from logged transactions (including Quiz +2 vs -1 penalty)
                         const totalWithdrawnCoins = totalPaidCoins + totalPendingCoins;
-                        const totalEarnedCoins = Math.max(loggedTasksTotal, currentBalance + totalWithdrawnCoins);
+                        const summary = summarizeCoinSources(
+                            userTransactions,
+                            walletData.adminAddedCoins || 0,
+                            currentBalance,
+                            totalWithdrawnCoins
+                        );
+                        const {
+                            watchCoins,
+                            watchCount,
+                            dailyBonusCoins,
+                            dailyBonusCount,
+                            gameCoins,
+                            gameCount,
+                            quizCoins,
+                            quizCount,
+                            quizRewardCoins,
+                            quizRewardCount,
+                            quizPenaltyCoins,
+                            quizPenaltyCount,
+                            adminCoins: resolvedAdminCoins,
+                            adminCount: resolvedAdminCount,
+                            refundCoins: loggedRefundCoins,
+                            otherCoins,
+                            totalEarnedCoins,
+                        } = summary;
 
-                        // If user has coins not logged individually in wallet_transactions, reconcile gracefully:
-                        let watchCoins = loggedWatchCoins;
-                        let watchCount = loggedWatchCount;
-                        let dailyBonusCoins = loggedDailyCoins;
-                        let dailyBonusCount = loggedDailyCount;
-                        let quizCoins = loggedQuizCoins;
-                        let quizCount = loggedQuizCount;
-                        let otherCoins = 0;
+                        const resolvedCreatedAt = val.createdAt || val.created_at || sp.created_at || val.timestamp || null;
+                        const resolvedLastLogin = val.lastLogin || sp.last_login || val.lastActive || null;
+                        const resolvedLastActive = val.lastActive || sp.last_active_at || val.lastLogin || sp.last_login || resolvedCreatedAt || null;
+                        const resolvedLastLogout = val.lastLogout || sp.last_logout || null;
 
-                        if (totalEarnedCoins > loggedTasksTotal) {
-                            const unloggedDiff = totalEarnedCoins - loggedTasksTotal;
-                            if (watchCoins === 0 && unloggedDiff > 0) {
-                                watchCoins = unloggedDiff;
-                                watchCount = Math.floor(unloggedDiff / 10);
-                            } else {
-                                otherCoins = unloggedDiff;
-                            }
+                        const lastActiveMs = parseTimestampMs(resolvedLastActive);
+                        const lastLoginMs = parseTimestampMs(resolvedLastLogin);
+                        const lastLogoutMs = parseTimestampMs(resolvedLastLogout);
+                        const lastActivityMs = Math.max(lastActiveMs, lastLoginMs, parseTimestampMs(resolvedCreatedAt));
+
+                        let isLoggedIn = Boolean(lastLoginMs || lastActiveMs);
+                        if (val.authStatus === "Logged Out" || val.isLoggedIn === false) {
+                            isLoggedIn = lastLoginMs > lastLogoutMs && lastActiveMs > lastLogoutMs;
+                        } else if (lastLogoutMs > 0 && lastLogoutMs >= Math.max(lastLoginMs, lastActiveMs)) {
+                            isLoggedIn = false;
+                        } else if (typeof val.isLoggedIn === "boolean") {
+                            isLoggedIn = val.isLoggedIn;
                         }
+
+                        const loginCount =
+                            val.loginCount !== undefined && val.loginCount !== null
+                                ? Math.max(0, parseInt(val.loginCount, 10) || 0)
+                                : (lastLoginMs > 0 ? 1 : 0);
+                        const logoutCount =
+                            val.logoutCount !== undefined && val.logoutCount !== null
+                                ? Math.max(0, parseInt(val.logoutCount, 10) || 0)
+                                : (lastLogoutMs > 0 ? 1 : 0);
+
+                        const todayKey = getLocalDateKey();
+                        const screenTimeSeconds = Math.max(0, parseInt(val.screenTimeSeconds || sp.screen_time_seconds || 0, 10) || 0);
+                        const todayScreenTimeSeconds =
+                            val.screenTimeDate === todayKey
+                                ? Math.max(0, parseInt(val.screenTimeTodaySeconds || 0, 10) || 0)
+                                : 0;
+                        const lastSessionSeconds = Math.max(0, parseInt(val.lastSessionSeconds || 0, 10) || 0);
+                        const currentScreen = val.currentScreen || null;
+
+                        const activityInfo = classifyUserActivity(lastActivityMs, isLoggedIn);
+                        const blockedUntilMs = Math.max(
+                            parseInt(val.phoneLoginBlockedUntil || 0, 10) || 0,
+                            parseInt(linkedGuard?.phoneLoginBlockedUntil || 0, 10) || 0
+                        );
+                        const isDeviceBlocked = Boolean(
+                            val.phoneLoginBlocked === true ||
+                            linkedGuard?.phoneLoginBlocked === true ||
+                            blockedUntilMs > Date.now()
+                        );
 
                         return {
                             id: key,
                             ... (typeof val === 'object' ? val : { rawData: val }),
                             name: val.name || val.display_name || sp.display_name || "No Name",
                             email: val.email || sp.email || "N/A",
-                            mobile: val.mobile || sp.mobile || sp.phone || "N/A",
+                            mobile: val.mobile || val.boundMobile || sp.mobile || sp.phone || "N/A",
+                            isDeviceBlocked,
+                            blockedUntilMs,
+                            phoneMultipleTryCount: Math.max(
+                                parseInt(val.phoneMultipleTryCount || 0, 10) || 0,
+                                parseInt(linkedGuard?.phoneMultipleTryCount || 0, 10) || 0
+                            ),
+                            lastBlockedReason: val.lastBlockedReason || linkedGuard?.lastBlockedReason || null,
+                            lastAttemptMobile: val.lastAttemptMobile || linkedGuard?.lastAttemptMobile || null,
                             upi: upiCandidate,
                             country: val.country || sp.country || val.deviceInfo?.country || "India",
                             deviceInfo: val.deviceInfo || sp.device_info || sp.deviceInfo || null,
+                            createdAt: resolvedCreatedAt,
+                            lastActive: resolvedLastActive,
+                            lastLogin: resolvedLastLogin,
+                            lastLogout: resolvedLastLogout,
+                            loginCount,
+                            logoutCount,
+                            screenTimeSeconds,
+                            todayScreenTimeSeconds,
+                            lastSessionSeconds,
+                            currentScreen,
+                            lastActivityMs,
+                            isLoggedIn,
+                            activityTier: activityInfo.tier,
+                            activityLabel: activityInfo.label,
+                            activityColor: activityInfo.color,
                             walletBalance: currentBalance,
                             withdrawals: userWithdrawals,
                             withdrawStats: {
@@ -397,9 +638,18 @@ export default function AdminPanelScreen({ navigation }) {
                                 watchCount,
                                 dailyBonusCoins,
                                 dailyBonusCount,
+                                gameCoins,
+                                gameCount,
                                 quizCoins,
                                 quizCount,
-                                adminCoins: loggedAdminCoins,
+                                quizRewardCoins,
+                                quizRewardCount,
+                                quizPenaltyCoins,
+                                quizPenaltyCount,
+                                adminCoins: resolvedAdminCoins,
+                                adminCount: resolvedAdminCount,
+                                lastAdminEditAt: walletData.lastAdminEditAt || null,
+                                lastAdminDelta: parseInt(walletData.lastAdminDelta || 0, 10) || 0,
                                 refundCoins: loggedRefundCoins,
                                 otherCoins,
                                 totalEarnedCoins,
@@ -410,8 +660,166 @@ export default function AdminPanelScreen({ navigation }) {
                             transactions: userTransactions
                         };
                     });
-                    setData(usersList);
+
+                    // Annotate duplicate accounts (device mirror, mobile, email, IP, username, location, deviceId)
+                    const isUuidKey = (valId) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(valId || ""));
+                    const scorePrimary = (u) => {
+                        let s = 0;
+                        if (isUuidKey(u.id)) s += 1e15;
+                        s += (parseFloat(u.walletBalance) || 0) * 1e9;
+                        s += (parseInt(u.withdrawStats?.total || 0, 10) || 0) * 1e10;
+                        s += (u.lastActivityMs || 0);
+                        return s;
+                    };
+
+                    const usersByIdMap = {};
+                    usersList.forEach(u => {
+                        u.duplicateReasons = [];
+                        usersByIdMap[u.id] = u;
+                    });
+
+                    const flagDuplicate = (dupUser, primaryId, reasonText) => {
+                        dupUser.isDuplicate = true;
+                        if (!dupUser.duplicateOf) {
+                            dupUser.duplicateOf = primaryId;
+                        }
+                        if (reasonText && !dupUser.duplicateReasons.includes(reasonText)) {
+                            dupUser.duplicateReasons.push(reasonText);
+                        }
+                    };
+
+                    // Pass 1: Legacy non-guard mirror entries explicitly pointing to an existing UUID record
+                    usersList.forEach(u => {
+                        if (!u.isDeviceGuard && u.linkedUuid && usersByIdMap[u.linkedUuid] && u.linkedUuid !== u.id) {
+                            flagDuplicate(u, u.linkedUuid, "Device mirror of main account");
+                        }
+                    });
+
+                    const markGroupDuplicates = (groups, reasonLabel) => {
+                        Object.keys(groups).forEach(groupKey => {
+                            const list = groups[groupKey];
+                            if (!list || list.length <= 1) return;
+                            const sorted = [...list].sort((a, b) => scorePrimary(b) - scorePrimary(a));
+                            const primary = sorted.find(u => !u.linkedUuid) || sorted[0];
+                            for (let i = 0; i < sorted.length; i += 1) {
+                                const candidate = sorted[i];
+                                if (candidate.id === primary.id) continue;
+                                // Do not mark the primary owner of another already-selected primary
+                                if (candidate.id === primary.duplicateOf) continue;
+                                flagDuplicate(candidate, primary.id, `${reasonLabel} (${groupKey})`);
+                            }
+                        });
+                    };
+
+                    const normIp = (u) => {
+                        const raw = String(u.deviceInfo?.ipAddress || u.deviceInfo?.ip || "").trim();
+                        const low = raw.toLowerCase();
+                        if (!raw || low === "n/a" || low === "unknown" || raw === "0.0.0.0") return "";
+                        return raw;
+                    };
+                    const normName = (u) => {
+                        const raw = String(u.full_name || u.name || "").trim().toLowerCase();
+                        if (!raw || raw === "no name" || raw === "user" || raw === "n/a") return "";
+                        return raw;
+                    };
+                    const normEmail = (u) => {
+                        const raw = String(u.email || "").trim().toLowerCase();
+                        if (!raw || raw === "n/a" || !raw.includes("@")) return "";
+                        return raw;
+                    };
+                    const normLocation = (u) => {
+                        const city = String(u.deviceInfo?.city || "").trim().toLowerCase();
+                        const lat = parseFloat(u.deviceInfo?.latitude || 0) || 0;
+                        const lon = parseFloat(u.deviceInfo?.longitude || 0) || 0;
+                        if ((!city || city === "n/a") && lat === 0 && lon === 0) return "";
+                        const coordKey = (lat !== 0 || lon !== 0) ? `${lat.toFixed(3)},${lon.toFixed(3)}` : "";
+                        return [city && city !== "n/a" ? city : "", coordKey].filter(Boolean).join(" @ ");
+                    };
+
+                    const realUserRecords = usersList.filter(u => !u.isDeviceGuard);
+
+                    // Pass 2: Same IP + Same User Name + Same Email + Same Location (combined exact signature)
+                    const byCombinedIdentity = {};
+                    realUserRecords.forEach(u => {
+                        const ip = normIp(u);
+                        const nm = normName(u);
+                        const em = normEmail(u);
+                        const loc = normLocation(u);
+                        if (ip && nm && em && loc) {
+                            const key = `${ip} | ${nm} | ${em} | ${loc}`;
+                            if (!byCombinedIdentity[key]) byCombinedIdentity[key] = [];
+                            byCombinedIdentity[key].push(u);
+                        }
+                    });
+                    markGroupDuplicates(byCombinedIdentity, "Same IP, Name, Email & Location");
+
+                    // Pass 3: Same normalized 10-digit mobile
+                    const byMobile = {};
+                    realUserRecords.forEach(u => {
+                        const digits = String(u.mobile || "").replace(/\D/g, "");
+                        if (digits.length >= 10) {
+                            const key10 = digits.slice(-10);
+                            if (!byMobile[key10]) byMobile[key10] = [];
+                            byMobile[key10].push(u);
+                        }
+                    });
+                    markGroupDuplicates(byMobile, "Duplicate mobile");
+
+                    // Pass 4: Same email address
+                    const byEmail = {};
+                    realUserRecords.forEach(u => {
+                        const em = normEmail(u);
+                        if (em) {
+                            if (!byEmail[em]) byEmail[em] = [];
+                            byEmail[em].push(u);
+                        }
+                    });
+                    markGroupDuplicates(byEmail, "Same email");
+
+                    usersList.forEach(u => {
+                        if (u.isDuplicate) {
+                            u.duplicateReason = u.duplicateReasons.join(" • ");
+                        }
+                    });
+
+                    // Sort: Active users at the top (most recently active first), inactive users at the bottom
+                    usersList.sort((a, b) => {
+                        if (a.activityTier !== b.activityTier) {
+                            return a.activityTier - b.activityTier;
+                        }
+                        return (b.lastActivityMs || 0) - (a.lastActivityMs || 0);
+                    });
+
+                    const activeCount = usersList.filter(u => u.activityTier <= 1).length;
+                    const recentCount = usersList.filter(u => u.activityTier === 2).length;
+                    const inactiveCount = usersList.filter(u => u.activityTier >= 3).length;
+                    const blockedUsersList = usersList.filter(u => u.isDeviceBlocked);
+                    const duplicateUsersList = usersList.filter(u => u.isDuplicate);
+                    const totalLogins = usersList.reduce((sum, u) => sum + (u.loginCount || 0), 0);
+                    const totalLogouts = usersList.reduce((sum, u) => sum + (u.logoutCount || 0), 0);
+                    const totalScreenTimeSeconds = usersList.reduce((sum, u) => sum + (u.screenTimeSeconds || 0), 0);
+
+                    setUserCounts({
+                        total: usersList.length,
+                        active: activeCount,
+                        recent: recentCount,
+                        inactive: inactiveCount,
+                        blocked: blockedUsersList.length,
+                        duplicates: duplicateUsersList.length,
+                        totalLogins,
+                        totalLogouts,
+                        totalScreenTimeSeconds,
+                    });
+
+                    setData(
+                        activeTab === "Blocked"
+                            ? blockedUsersList
+                            : activeTab === "Duplicates"
+                                ? duplicateUsersList
+                                : usersList
+                    );
                 } else {
+                    setUserCounts({ total: 0, active: 0, recent: 0, inactive: 0, blocked: 0, duplicates: 0, totalLogins: 0, totalLogouts: 0, totalScreenTimeSeconds: 0 });
                     setData([]);
                 }
             } else if (activeTab === "Chats") {
@@ -563,15 +971,28 @@ export default function AdminPanelScreen({ navigation }) {
 
         try {
             if (modalType === "coins") {
-                const newCoins = parseInt(modalValue);
+                const newCoins = parseInt(modalValue, 10);
                 if (isNaN(newCoins)) {
                     Alert.alert("Error", "Please enter a valid number");
                     return;
                 }
-                // 1. Update Firebase (for Admin Dashboard)
-                await database().ref(`/wallets/${currentEditItem.id}`).update({
+                const walletRef = database().ref(`/wallets/${currentEditItem.id}`);
+                const walletSnap = await walletRef.once("value");
+                const existingWallet = walletSnap.exists() ? walletSnap.val() : {};
+                const oldCoins = existingWallet.balance !== undefined
+                    ? (parseInt(existingWallet.balance, 10) || 0)
+                    : (parseInt(currentEditItem?.walletBalance || 0, 10) || 0);
+                const existingAdminAdded = parseInt(existingWallet.adminAddedCoins || 0, 10) || 0;
+                const delta = newCoins - oldCoins;
+                const nextAdminAdded = delta !== 0 ? Math.max(0, existingAdminAdded + delta) : existingAdminAdded;
+                const nowIso = new Date().toISOString();
+
+                // 1. Update Firebase (balance + tracked adminAddedCoins)
+                await walletRef.update({
                     balance: newCoins,
-                    lastUpdated: Date.now()
+                    adminAddedCoins: nextAdminAdded,
+                    ...(delta !== 0 ? { lastAdminDelta: delta, lastAdminEditAt: nowIso } : {}),
+                    lastUpdated: Date.now(),
                 });
 
                 // 2. Update Supabase (only if ID is a valid UUID)
@@ -584,6 +1005,16 @@ export default function AdminPanelScreen({ navigation }) {
 
                     if (supErr) {
                         console.error("Supabase Coin Sync Error:", supErr.message);
+                    }
+
+                    if (delta !== 0) {
+                        await supabase.from("wallet_transactions").insert([{
+                            user_id: currentEditItem.id,
+                            transaction_type: delta > 0 ? "Admin Added" : "Admin Adjusted",
+                            amount: delta,
+                            balance_after: newCoins,
+                            description: delta > 0 ? `Admin added +${delta} coins` : `Admin adjusted ${delta} coins`,
+                        }]).catch(() => {});
                     }
                 } else {
                     console.log("Skipping Supabase Sync: Not a valid UUID");
@@ -731,6 +1162,116 @@ export default function AdminPanelScreen({ navigation }) {
         ]);
     };
 
+    const handleUnblockDevice = async (userItem) => {
+        try {
+            const targetIds = [userItem.id, userItem.deviceInfo?.deviceId, userItem.deviceId].filter(Boolean);
+            for (const targetId of Array.from(new Set(targetIds))) {
+                await database().ref(`/users/${targetId}`).update({
+                    phoneLoginBlocked: false,
+                    phoneLoginBlockedUntil: 0,
+                    phoneMultipleTryCount: 0,
+                    lastBlockedReason: null,
+                });
+            }
+            Alert.alert("Unblocked", "User/device login block has been cleared.");
+            fetchData();
+        } catch (e) {
+            Alert.alert("Error", "Failed to unblock: " + e.message);
+        }
+    };
+
+    const toggleDuplicateSelection = (id) => {
+        setSelectedDuplicateIds((prev) =>
+            prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id]
+        );
+    };
+
+    const toggleSelectAllDuplicates = () => {
+        const dupIds = (data || []).filter((u) => u.isDuplicate).map((u) => u.id);
+        if (dupIds.length === 0) return;
+        const allSelected = dupIds.every((id) => selectedDuplicateIds.includes(id));
+        setSelectedDuplicateIds(allSelected ? [] : dupIds);
+    };
+
+    const deleteDuplicateTargets = (targetDuplicates, modeLabel) => {
+        if (!targetDuplicates || targetDuplicates.length === 0) {
+            Alert.alert("No Selection", "Please select at least one duplicate account to delete.");
+            return;
+        }
+
+        Alert.alert(
+            modeLabel,
+            `Delete ${targetDuplicates.length} duplicate account(s)?\n\nMain primary accounts will be KEPT, and selected duplicate entries will be permanently deleted.`,
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: `Delete (${targetDuplicates.length})`,
+                    style: "destructive",
+                    onPress: async () => {
+                        try {
+                            setLoading(true);
+                            const isUuidKey = (valId) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(valId || ""));
+                            const deletedIds = new Set();
+                            let deleted = 0;
+
+                            for (const dup of targetDuplicates) {
+                                if (isUuidKey(dup.id)) {
+                                    // Write tombstoned deleted marker (satisfies Firebase rules & blocks syncUserActivity resurrection)
+                                    await database().ref(`/users/${dup.id}`).set({
+                                        uid: dup.id,
+                                        deleted: true,
+                                        deletedAt: new Date().toISOString(),
+                                    });
+                                } else {
+                                    await database().ref(`/users/${dup.id}`).remove();
+                                }
+                                if (!dup.duplicateOf || dup.id !== dup.duplicateOf) {
+                                    await database().ref(`/wallets/${dup.id}`).remove().catch(() => {});
+                                }
+                                if (isUuidKey(dup.id) && dup.id !== dup.duplicateOf) {
+                                    await supabase.from("profiles").delete().eq("id", dup.id).catch(() => {});
+                                    await supabase.from("admin_user_data").delete().eq("user_id", dup.id).catch(() => {});
+                                }
+                                deletedIds.add(dup.id);
+                                deleted += 1;
+                            }
+
+                            setSelectedDuplicateIds([]);
+                            setData((prev) => (prev || []).filter((u) => !deletedIds.has(u.id)));
+                            setUserCounts((prev) => ({
+                                ...prev,
+                                duplicates: Math.max(0, (prev.duplicates || 0) - deleted),
+                                total: Math.max(0, (prev.total || 0) - deleted),
+                            }));
+                            Alert.alert("Success", `Deleted ${deleted} duplicate account(s).`);
+                            fetchData();
+                        } catch (e) {
+                            Alert.alert("Error", "Failed to delete duplicates: " + e.message);
+                        } finally {
+                            setLoading(false);
+                        }
+                    },
+                },
+            ]
+        );
+    };
+
+    const handleDeleteDuplicateAccounts = () => {
+        const duplicates = (data || []).filter((u) => u.isDuplicate);
+        if (duplicates.length === 0) {
+            Alert.alert("No Duplicates", "No duplicate accounts found.");
+            return;
+        }
+        deleteDuplicateTargets(duplicates, "Delete All Duplicate Accounts");
+    };
+
+    const handleDeleteSelectedDuplicates = () => {
+        const selected = (data || []).filter(
+            (u) => u.isDuplicate && selectedDuplicateIds.includes(u.id)
+        );
+        deleteDuplicateTargets(selected, "Delete Selected Duplicates");
+    };
+
     const handleDeleteUser = (user) => {
         Alert.alert("Ban/Delete User", `Delete ${user.name || 'this user'} permanently?`, [
             { text: "Cancel", style: "cancel" },
@@ -740,9 +1281,18 @@ export default function AdminPanelScreen({ navigation }) {
                 onPress: async () => {
                     try {
                         setLoading(true);
-                        // 1. Delete from Firebase
-                        await database().ref(`/users/${user.id}`).remove();
-                        await database().ref(`/wallets/${user.id}`).remove();
+                        const isUuidKey = (valId) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(valId || ""));
+                        // 1. Delete/tombstone in Firebase so deleted UUIDs cannot auto-recreate on next app open
+                        if (isUuidKey(user.id)) {
+                            await database().ref(`/users/${user.id}`).set({
+                                uid: user.id,
+                                deleted: true,
+                                deletedAt: new Date().toISOString(),
+                            });
+                        } else {
+                            await database().ref(`/users/${user.id}`).remove();
+                        }
+                        await database().ref(`/wallets/${user.id}`).remove().catch(() => {});
 
                         // 2. Delete from Supabase tables
                         const { error: pErr } = await supabase.from('profiles').delete().eq('id', user.id);
@@ -750,7 +1300,8 @@ export default function AdminPanelScreen({ navigation }) {
 
                         if (pErr || aErr) console.warn("Supabase data cleanup error:", pErr?.message || aErr?.message);
 
-                        Alert.alert("Success", "User data removed from dashboard. Note: Auth record requires dashboard deletion.");
+                        setData((prev) => (prev || []).filter((u) => u.id !== user.id));
+                        Alert.alert("Success", "User data removed from dashboard.");
                         fetchData();
                     } catch (e) {
                         Alert.alert("Error", "Delete failed: " + e.message);
@@ -762,15 +1313,87 @@ export default function AdminPanelScreen({ navigation }) {
         ]);
     };
 
-    const getStatusColor = (lastActive) => {
-        if (!lastActive) return "#ef4444"; // Red (Never joined/Old)
-        const last = new Date(lastActive).getTime();
-        const now = Date.now();
-        const diff = now - last;
+    const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-        if (diff < 24 * 60 * 60 * 1000) return "#22c55e"; // Green (<24h)
-        if (diff < 7 * 24 * 60 * 60 * 1000) return "#f97316"; // Orange (<7d)
-        return "#ef4444"; // Red (>7d)
+    const parseTimestampMs = (val) => {
+        if (!val) return 0;
+        if (typeof val === "number") return isNaN(val) ? 0 : val;
+        if (typeof val === "string" && /^\d+$/.test(val.trim())) {
+            const parsedNum = parseInt(val.trim(), 10);
+            return isNaN(parsedNum) ? 0 : parsedNum;
+        }
+        const ms = new Date(val).getTime();
+        return isNaN(ms) ? 0 : ms;
+    };
+
+    const formatReadableDateTime = (val) => {
+        const ms = parseTimestampMs(val);
+        if (!ms) return "N/A";
+        const d = new Date(ms);
+        const day = d.getDate();
+        const month = MONTHS[d.getMonth()];
+        const year = d.getFullYear();
+        let hours = d.getHours();
+        const mins = String(d.getMinutes()).padStart(2, "0");
+        const ampm = hours >= 12 ? "PM" : "AM";
+        hours = hours % 12;
+        if (hours === 0) hours = 12;
+        return `${day} ${month} ${year}, ${hours}:${mins} ${ampm}`;
+    };
+
+    const formatRelativeTime = (val) => {
+        const ms = parseTimestampMs(val);
+        if (!ms) return "";
+        const diff = Date.now() - ms;
+        if (diff < 0) return "Just now";
+        const mins = Math.floor(diff / 60000);
+        if (mins < 1) return "Just now";
+        if (mins < 60) return `${mins} min${mins === 1 ? "" : "s"} ago`;
+        const hrs = Math.floor(mins / 60);
+        if (hrs < 24) return `${hrs} hr${hrs === 1 ? "" : "s"} ago`;
+        const days = Math.floor(hrs / 24);
+        if (days < 30) return `${days} day${days === 1 ? "" : "s"} ago`;
+        return "";
+    };
+
+    const formatActivityDisplay = (val) => {
+        const formatted = formatReadableDateTime(val);
+        if (formatted === "N/A") return "N/A";
+        const rel = formatRelativeTime(val);
+        return rel ? `${formatted} (${rel})` : formatted;
+    };
+
+    const classifyUserActivity = (lastActivityMs, isLoggedIn) => {
+        if (!lastActivityMs) {
+            return { tier: 3, label: "Inactive", color: "#ef4444" };
+        }
+        const diff = Date.now() - lastActivityMs;
+        if (diff < 24 * 60 * 60 * 1000) {
+            return {
+                tier: isLoggedIn ? 0 : 1,
+                label: "Active",
+                color: "#f472b6",
+            };
+        }
+        if (diff < 7 * 24 * 60 * 60 * 1000) {
+            return { tier: 2, label: "Inactive", color: "#ef4444" };
+        }
+        return { tier: 3, label: "Inactive", color: "#ef4444" };
+    };
+
+    const getUserNameColor = (item) => {
+        if (item?.isDuplicate) return "#f97316"; // Orange = Duplicated user
+        if ((item?.activityTier ?? 3) <= 1) return "#f472b6"; // Pink = Active user
+        return "#ef4444"; // Red = Inactive user
+    };
+
+    const getStatusColor = (lastActive) => {
+        const ms = parseTimestampMs(lastActive);
+        if (!ms) return "#ef4444"; // Red (Inactive)
+        const diff = Date.now() - ms;
+
+        if (diff < 24 * 60 * 60 * 1000) return "#f472b6"; // Pink (<24h Active)
+        return "#ef4444"; // Red (>24h Inactive)
     };
 
     const toggleMessageStatus = async (item) => {
@@ -810,7 +1433,7 @@ export default function AdminPanelScreen({ navigation }) {
         const res = await saveQuizConfig({
             apiUrl: quizApiUrl.trim(),
             useApi: quizUseApi,
-            rewardPoints: parseInt(quizRewardPoints, 10) || 1,
+            rewardPoints: parseInt(quizRewardPoints, 10) || 2,
             penaltyPoints: parseInt(quizPenaltyPoints, 10) || 1,
         });
         setQuizSaving(false);
@@ -1041,14 +1664,29 @@ export default function AdminPanelScreen({ navigation }) {
         </View>
     );
 
-    const renderUserItem = ({ item }) => (
-        <View style={styles.card}>
-            {/* 1. Header: Left Avatar + Name/Email (flex: 1), Right: Clean Balance Badge */}
+    const renderUserItem = ({ item }) => {
+        const isSelectedDup = activeTab === "Duplicates" && selectedDuplicateIds.includes(item.id);
+        return (
+        <View style={[styles.card, isSelectedDup && styles.cardSelectedDuplicate]}>
+            {/* 1. Header: Optional Duplicate Checkbox + Left Avatar + Name/Email, Right: Clean Balance Badge */}
             <View style={styles.cardRow}>
+                {activeTab === "Duplicates" && item.isDuplicate && (
+                    <TouchableOpacity
+                        style={styles.dupCheckboxBtn}
+                        onPress={() => toggleDuplicateSelection(item.id)}
+                        activeOpacity={0.7}
+                    >
+                        <MaterialCommunityIcons
+                            name={isSelectedDup ? "checkbox-marked" : "checkbox-blank-outline"}
+                            size={24}
+                            color={isSelectedDup ? "#f59e0b" : "#94a3b8"}
+                        />
+                    </TouchableOpacity>
+                )}
                 <TouchableOpacity
                     style={styles.userInfoMinimal}
                     activeOpacity={0.7}
-                    onPress={() => handleChatWithUser(item)}
+                    onPress={() => (activeTab === "Duplicates" ? toggleDuplicateSelection(item.id) : handleChatWithUser(item))}
                 >
                     <View style={styles.avatarContainer}>
                         {item.image ? (
@@ -1060,10 +1698,24 @@ export default function AdminPanelScreen({ navigation }) {
                                 </Text>
                             </View>
                         )}
-                        <View style={[styles.statusDot, { backgroundColor: getStatusColor(item.lastActive || item.lastLogin) }]} />
+                        <View style={[styles.statusDot, { backgroundColor: item.isDuplicate ? "#f97316" : getStatusColor(item.lastActive || item.lastLogin) }]} />
                     </View>
                     <View style={styles.userTextInfo}>
-                        <Text style={styles.name} numberOfLines={1}>{item.full_name || item.name || "No Name"}</Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <Text style={[styles.name, { flexShrink: 1, color: getUserNameColor(item) }]} numberOfLines={1}>
+                                {item.full_name || item.name || "No Name"}
+                            </Text>
+                            {item.isDeviceBlocked && (
+                                <View style={styles.blockedNamePill}>
+                                    <Text style={styles.blockedNamePillText}>BLOCKED</Text>
+                                </View>
+                            )}
+                            {item.isDuplicate && (
+                                <View style={styles.duplicateNamePill}>
+                                    <Text style={styles.duplicateNamePillText}>DUPLICATE</Text>
+                                </View>
+                            )}
+                        </View>
                         <Text style={styles.detail} numberOfLines={1}>{item.email || "N/A"}</Text>
                     </View>
                 </TouchableOpacity>
@@ -1122,7 +1774,113 @@ export default function AdminPanelScreen({ navigation }) {
                 </View>
             )}
 
-            <Text style={styles.date}>Last Active: {item.lastActive || item.lastLogin || "N/A"}</Text>
+            {/* 📊 Activity, Account Created & Login/Logout Info */}
+            <View style={styles.sessionInfoBox}>
+                <View style={styles.sessionHeaderRow}>
+                    <View style={[styles.activityBadge, { borderColor: item.activityColor || getStatusColor(item.lastActive || item.lastLogin) }]}>
+                        <View style={[styles.activityBadgeDot, { backgroundColor: item.activityColor || getStatusColor(item.lastActive || item.lastLogin) }]} />
+                        <Text style={[styles.activityBadgeText, { color: item.activityColor || getStatusColor(item.lastActive || item.lastLogin) }]}>
+                            {item.activityLabel || "Inactive"}
+                        </Text>
+                    </View>
+                    <View style={[styles.authStateBadge, item.isLoggedIn ? styles.authStateIn : styles.authStateOut]}>
+                        <Text style={[styles.authStateText, { color: item.isLoggedIn ? "#22c55e" : "#f87171" }]}>
+                            {item.isLoggedIn ? "Logged In" : "Logged Out"}
+                        </Text>
+                    </View>
+                </View>
+
+                <Text style={styles.sessionInfoText}>
+                    🕒 Last Active: <Text style={styles.sessionInfoValue}>{formatActivityDisplay(item.lastActive || item.lastLogin)}</Text>
+                </Text>
+                <Text style={styles.sessionInfoText}>
+                    📅 Account Created: <Text style={styles.sessionInfoValue}>{formatReadableDateTime(item.createdAt)}</Text>
+                </Text>
+                <Text style={styles.sessionInfoText}>
+                    🔑 Last Login: <Text style={styles.sessionInfoValue}>{formatActivityDisplay(item.lastLogin || item.lastActive)}</Text>
+                </Text>
+                <Text style={styles.sessionInfoText}>
+                    🚪 Last Logout: <Text style={styles.sessionInfoValue}>
+                        {item.lastLogout
+                            ? formatActivityDisplay(item.lastLogout)
+                            : (item.isLoggedIn ? "Active Session" : "N/A")}
+                    </Text>
+                </Text>
+                <View style={styles.sessionCountsRow}>
+                    <View style={styles.sessionCountPill}>
+                        <Text style={styles.sessionCountLabel}>🔑 Login Count:</Text>
+                        <Text style={[styles.sessionCountValue, { color: "#38bdf8" }]}>{item.loginCount || 0}</Text>
+                    </View>
+                    <View style={styles.sessionCountPill}>
+                        <Text style={styles.sessionCountLabel}>🚪 Logout Count:</Text>
+                        <Text style={[styles.sessionCountValue, { color: "#f87171" }]}>{item.logoutCount || 0}</Text>
+                    </View>
+                </View>
+
+                <View style={styles.sessionCountsRow}>
+                    <View style={styles.sessionCountPill}>
+                        <Text style={styles.sessionCountLabel}>⏱️ Screen Time:</Text>
+                        <Text style={[styles.sessionCountValue, { color: "#34d399" }]}>{formatScreenTime(item.screenTimeSeconds)}</Text>
+                    </View>
+                    <View style={styles.sessionCountPill}>
+                        <Text style={styles.sessionCountLabel}>📅 Today Time:</Text>
+                        <Text style={[styles.sessionCountValue, { color: "#a78bfa" }]}>{formatScreenTime(item.todayScreenTimeSeconds)}</Text>
+                    </View>
+                </View>
+                {(item.lastSessionSeconds > 0 || item.currentScreen) && (
+                    <Text style={[styles.sessionInfoText, { marginTop: 4 }]}>
+                        📱 Screen:{" "}
+                        <Text style={styles.sessionInfoValue}>{item.currentScreen || "N/A"}</Text>
+                        {item.lastSessionSeconds > 0 ? (
+                            <Text style={styles.sessionInfoText}>
+                                {"  •  Last Session: "}
+                                <Text style={styles.sessionInfoValue}>{formatScreenTime(item.lastSessionSeconds)}</Text>
+                            </Text>
+                        ) : null}
+                    </Text>
+                )}
+
+                {(item.isDeviceBlocked || item.phoneMultipleTryCount > 0) && (
+                    <View style={styles.blockedAlertBox}>
+                        <View style={styles.blockedAlertRow}>
+                            <Text style={styles.blockedAlertText}>
+                                {item.isDeviceBlocked
+                                    ? `🚫 Blocked (${item.phoneMultipleTryCount} tries)`
+                                    : `⚠️ Multi-number tries: ${item.phoneMultipleTryCount}/3`}
+                            </Text>
+                            <TouchableOpacity
+                                style={styles.unblockMiniBtn}
+                                onPress={() => handleUnblockDevice(item)}
+                            >
+                                <Text style={styles.unblockMiniText}>🔓 Unblock</Text>
+                            </TouchableOpacity>
+                        </View>
+                        {item.lastBlockedReason ? (
+                            <Text style={styles.blockedMetaText}>Reason: {item.lastBlockedReason}</Text>
+                        ) : null}
+                        {item.lastAttemptMobile ? (
+                            <Text style={styles.blockedMetaText}>Last Attempted Number: {item.lastAttemptMobile}</Text>
+                        ) : null}
+                        {item.blockedUntilMs > Date.now() ? (
+                            <Text style={styles.blockedMetaText}>
+                                Blocked Until: {formatReadableDateTime(item.blockedUntilMs)}
+                            </Text>
+                        ) : null}
+                    </View>
+                )}
+                {item.isDuplicate && (
+                    <View>
+                        <Text style={styles.duplicateReasonText}>
+                            🔁 {item.duplicateReason || "Duplicate account"}
+                        </Text>
+                        {item.duplicateOf ? (
+                            <Text style={styles.duplicatePrimaryRef}>
+                                Main Account ID: {item.duplicateOf}
+                            </Text>
+                        ) : null}
+                    </View>
+                )}
+            </View>
 
             {/* 🛡️ Fraud Check & Withdrawal History Summary Card */}
             <View style={styles.fraudSummaryBox}>
@@ -1210,17 +1968,17 @@ export default function AdminPanelScreen({ navigation }) {
                             </Text>
                         </View>
 
-                        {/* 🧠 Quiz Trivia */}
+                        {/* 🧠 Quiz Trivia (+2 Reward / -1 Penalty) */}
                         <View style={styles.coinGridItem}>
                             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
                                 <Text style={{ fontSize: 12, marginRight: 3 }}>🧠</Text>
-                                <Text style={styles.coinGridLabel}>Quiz</Text>
+                                <Text style={styles.coinGridLabel}>Quiz Net</Text>
                             </View>
-                            <Text style={[styles.coinGridValue, { color: "#a855f7" }]}>
+                            <Text style={[styles.coinGridValue, { color: (item.coinStats?.quizCoins || 0) < 0 ? "#ef4444" : "#a855f7" }]}>
                                 {item.coinStats?.quizCoins || 0}
                             </Text>
                             <Text style={styles.coinGridSub}>
-                                {item.coinStats?.quizCount || 0} games
+                                +{item.coinStats?.quizRewardCoins || 0} ({item.coinStats?.quizRewardCount || 0}) / -{item.coinStats?.quizPenaltyCoins || 0} ({item.coinStats?.quizPenaltyCount || 0})
                             </Text>
                         </View>
 
@@ -1238,6 +1996,35 @@ export default function AdminPanelScreen({ navigation }) {
                             </Text>
                         </View>
                     </View>
+
+                    {item.coinStats?.gameCoins > 0 && (
+                        <View style={[styles.adminAddedBanner, { borderColor: "rgba(236, 72, 153, 0.35)", backgroundColor: "rgba(236, 72, 153, 0.1)" }]}>
+                            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+                                <Text style={{ fontSize: 13, marginRight: 5 }}>🎮</Text>
+                                <Text style={[styles.adminAddedTitle, { color: "#f472b6" }]}>
+                                    Play Games ({item.coinStats.gameCount || 0} completed)
+                                </Text>
+                            </View>
+                            <Text style={[styles.adminAddedValue, { color: "#f472b6" }]}>+{item.coinStats.gameCoins} 🪙</Text>
+                        </View>
+                    )}
+
+                    {item.coinStats?.adminCoins > 0 && (
+                        <View style={styles.adminAddedBanner}>
+                            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
+                                <Text style={{ fontSize: 13, marginRight: 5 }}>👑</Text>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={styles.adminAddedTitle}>Admin Added Coins</Text>
+                                    {item.coinStats?.lastAdminEditAt ? (
+                                        <Text style={styles.adminAddedSub}>
+                                            Last added: {formatActivityDisplay(item.coinStats.lastAdminEditAt)}
+                                        </Text>
+                                    ) : null}
+                                </View>
+                            </View>
+                            <Text style={styles.adminAddedValue}>+{item.coinStats.adminCoins} 🪙</Text>
+                        </View>
+                    )}
                 </View>
 
                 <TouchableOpacity
@@ -1283,7 +2070,8 @@ export default function AdminPanelScreen({ navigation }) {
                 </TouchableOpacity>
             </View>
         </View>
-    );
+        );
+    };
 
     const renderMessageItem = ({ item }) => (
         <View style={styles.card}>
@@ -1440,6 +2228,120 @@ export default function AdminPanelScreen({ navigation }) {
                 <Text style={styles.resetQuizBtnText}>↺ Reset to Default Settings</Text>
             </TouchableOpacity>
 
+            <View style={{ height: 40 }} />
+        </ScrollView>
+    );
+
+    const handleSaveGamesConfig = async () => {
+        setGamesSaving(true);
+        const res = await saveGamesConfig({
+            enabled: gamesEnabledInput,
+            rewardCoins: parseInt(gamesRewardInput, 10) || 0,
+            dailyMaxRewards: parseInt(gamesDailyMaxInput, 10) || 0,
+            games: gamesToggleMap,
+        });
+        setGamesSaving(false);
+        if (res.success) {
+            Alert.alert("Saved 🎮", "Play Games settings & reward coins synced to Firebase!");
+        } else {
+            Alert.alert("Error", "Failed to save games settings: " + res.error);
+        }
+    };
+
+    const renderGamesSettings = () => (
+        <ScrollView style={styles.quizSettingsContainer} contentContainerStyle={{ padding: 15 }}>
+            <View style={styles.quizHeaderCard}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <Text style={styles.quizHeaderTitle}>Play Games Hub Controller</Text>
+                    <View style={[styles.apiStatusBadge, { backgroundColor: gamesEnabledInput ? "#14532d" : "#7f1d1d" }]}>
+                        <Text style={[styles.apiStatusText, { color: gamesEnabledInput ? "#4ade80" : "#fca5a5" }]}>
+                            {gamesEnabledInput ? "● Games Active" : "● Paused"}
+                        </Text>
+                    </View>
+                </View>
+                <Text style={styles.quizHeaderSub}>
+                    Enable or pause Play Games, control the coins rewarded on game completion (default 10), and toggle individual games.
+                </Text>
+            </View>
+
+            <View style={styles.quizSectionCard}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                    <Text style={styles.quizSectionTitle}>1. Master & Reward Settings</Text>
+                    <View style={{ flexDirection: "row", alignItems: "center" }}>
+                        <Text style={{ color: "#94a3b8", fontSize: 13, marginRight: 8 }}>Enable Games</Text>
+                        <Switch
+                            value={gamesEnabledInput}
+                            onValueChange={setGamesEnabledInput}
+                            trackColor={{ false: "#334155", true: "#22c55e" }}
+                        />
+                    </View>
+                </View>
+
+                <View style={styles.pointsRow}>
+                    <View style={{ flex: 1, marginRight: 10 }}>
+                        <Text style={styles.inputLabel}>Coins on Complete (+)</Text>
+                        <TextInput
+                            style={styles.quizTextInput}
+                            keyboardType="number-pad"
+                            value={gamesRewardInput}
+                            onChangeText={setGamesRewardInput}
+                            placeholder="10"
+                            placeholderTextColor="#64748b"
+                        />
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                        <Text style={styles.inputLabel}>Daily Limit (0 = Unlimited)</Text>
+                        <TextInput
+                            style={styles.quizTextInput}
+                            keyboardType="number-pad"
+                            value={gamesDailyMaxInput}
+                            onChangeText={setGamesDailyMaxInput}
+                            placeholder="0"
+                            placeholderTextColor="#64748b"
+                        />
+                    </View>
+                </View>
+            </View>
+
+            <View style={styles.quizSectionCard}>
+                <Text style={styles.quizSectionTitle}>2. Individual Game Toggles</Text>
+                {GAME_DEFINITIONS.map((g) => {
+                    const isOn = gamesToggleMap?.[g.id] !== false;
+                    return (
+                        <View
+                            key={g.id}
+                            style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                paddingVertical: 10,
+                                borderBottomWidth: 1,
+                                borderBottomColor: "#1e293b",
+                            }}
+                        >
+                            <View style={{ flex: 1, marginRight: 10 }}>
+                                <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14 }}>{g.title}</Text>
+                                <Text style={{ color: "#94a3b8", fontSize: 11 }}>{g.subtitle}</Text>
+                            </View>
+                            <Switch
+                                value={isOn}
+                                onValueChange={(nextVal) =>
+                                    setGamesToggleMap((prev) => ({ ...prev, [g.id]: nextVal }))
+                                }
+                                trackColor={{ false: "#334155", true: "#22c55e" }}
+                            />
+                        </View>
+                    );
+                })}
+            </View>
+
+            <TouchableOpacity style={styles.saveQuizBtn} onPress={handleSaveGamesConfig} disabled={gamesSaving}>
+                {gamesSaving ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                    <Text style={styles.saveQuizBtnText}>💾 Save & Publish Game Controls</Text>
+                )}
+            </TouchableOpacity>
             <View style={{ height: 40 }} />
         </ScrollView>
     );
@@ -1676,7 +2578,15 @@ export default function AdminPanelScreen({ navigation }) {
                 </View>
                 <TouchableOpacity
                     style={styles.logoutBtn}
-                    onPress={() => navigation.reset({ index: 0, routes: [{ name: "Login" }] })}
+                    onPress={async () => {
+                        await signOut().catch(() => {});
+                        try {
+                            const AsyncStorage = require("@react-native-async-storage/async-storage").default;
+                            await AsyncStorage.removeItem("USER_PROFILE");
+                            await AsyncStorage.removeItem("USER_UID");
+                        } catch (_) {}
+                        navigation.reset({ index: 0, routes: [{ name: "Login" }] });
+                    }}
                     activeOpacity={0.7}
                 >
                     <Text style={styles.logout}>Logout</Text>
@@ -1689,20 +2599,166 @@ export default function AdminPanelScreen({ navigation }) {
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.tabBarScroll}
                 >
-                    {["Pending", "Paid", "Users", "Messages", "Chats", "Quiz", "Version"].map((tab) => (
+                    {["Pending", "Paid", "Users", "Duplicates", "Blocked", "Messages", "Chats", "Quiz", "Games", "Version"].map((tab) => (
                         <TouchableOpacity
                             key={tab}
                             style={[styles.tab, activeTab === tab && styles.activeTab]}
-                            onPress={() => setActiveTab(tab)}
+                            onPress={() => {
+                                if (tab === "Users") setUserFilter("all");
+                                setActiveTab(tab);
+                            }}
                             activeOpacity={0.7}
                         >
                             <Text style={[styles.tabText, activeTab === tab && styles.activeTabText]}>
-                                {tab}
+                                {tab === "Users" && userCounts.total > 0
+                                    ? `Users (${userCounts.total})`
+                                    : tab === "Duplicates" && userCounts.duplicates > 0
+                                        ? `Duplicates (${userCounts.duplicates})`
+                                        : tab === "Blocked" && userCounts.blocked > 0
+                                            ? `Blocked (${userCounts.blocked})`
+                                            : tab}
                             </Text>
                         </TouchableOpacity>
                     ))}
                 </ScrollView>
             </View>
+
+            {activeTab === "Users" && !loading && (
+                <View style={styles.usersSummaryWrapper}>
+                    <View style={styles.usersSummaryBar}>
+                        {[
+                            { key: "all", label: "Total", value: userCounts.total, color: "#38bdf8", activeBg: "rgba(56, 189, 248, 0.14)" },
+                            { key: "active", label: "Active", value: userCounts.active, color: "#f472b6", activeBg: "rgba(244, 114, 182, 0.14)" },
+                            { key: "inactive", label: "Inactive", value: userCounts.recent + userCounts.inactive, color: "#ef4444", activeBg: "rgba(239, 68, 68, 0.14)" },
+                            { key: "duplicates", label: "Duplicated", value: userCounts.duplicates, color: "#f97316", activeBg: "rgba(249, 115, 22, 0.14)" },
+                            { key: "blocked", label: "Blocked", value: userCounts.blocked, color: "#f87171", activeBg: "rgba(239, 68, 68, 0.14)" },
+                        ].map((chip) => {
+                            const isSelected = userFilter === chip.key;
+                            return (
+                                <TouchableOpacity
+                                    key={chip.key}
+                                    style={[
+                                        styles.usersSummaryChip,
+                                        isSelected && { borderColor: chip.color, backgroundColor: chip.activeBg },
+                                    ]}
+                                    onPress={() => setUserFilter((prev) => (prev === chip.key ? "all" : chip.key))}
+                                    activeOpacity={0.75}
+                                >
+                                    <Text style={[styles.usersSummaryLabel, isSelected && { color: "#e2e8f0" }]}>
+                                        {chip.label}
+                                    </Text>
+                                    <Text style={[styles.usersSummaryValue, { color: chip.color }]}>
+                                        {chip.value}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </View>
+                    <View style={styles.sessionTotalsRow}>
+                        <View style={styles.sessionTotalChip}>
+                            <Text style={styles.sessionTotalLabel}>🔑 Logins</Text>
+                            <Text style={[styles.sessionTotalValue, { color: "#38bdf8" }]}>{userCounts.totalLogins}</Text>
+                        </View>
+                        <View style={styles.sessionTotalChip}>
+                            <Text style={styles.sessionTotalLabel}>🚪 Logouts</Text>
+                            <Text style={[styles.sessionTotalValue, { color: "#f87171" }]}>{userCounts.totalLogouts}</Text>
+                        </View>
+                        <View style={styles.sessionTotalChip}>
+                            <Text style={styles.sessionTotalLabel}>⏱️ Screen Time</Text>
+                            <Text style={[styles.sessionTotalValue, { color: "#34d399" }]}>{formatScreenTime(userCounts.totalScreenTimeSeconds)}</Text>
+                        </View>
+                    </View>
+                </View>
+            )}
+
+            {activeTab === "Users" && !loading && (
+                <View style={styles.duplicateBar}>
+                    {userCounts.duplicates > 0 ? (
+                        <View style={styles.duplicateActionsRow}>
+                            <TouchableOpacity
+                                style={[styles.deleteDuplicatesBtn, { flex: 1, backgroundColor: "#1e293b", borderColor: "#f59e0b" }]}
+                                onPress={() => setActiveTab("Duplicates")}
+                                activeOpacity={0.8}
+                            >
+                                <Text style={[styles.deleteDuplicatesBtnText, { color: "#fbbf24" }]}>
+                                    View / Select ({userCounts.duplicates})
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[styles.deleteDuplicatesBtn, { flex: 1 }]}
+                                onPress={handleDeleteDuplicateAccounts}
+                                activeOpacity={0.8}
+                            >
+                                <MaterialCommunityIcons name="account-multiple-remove" size={16} color="#fff" style={{ marginRight: 5 }} />
+                                <Text style={styles.deleteDuplicatesBtnText}>
+                                    Delete All ({userCounts.duplicates})
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                    ) : (
+                        <View style={styles.noDuplicatesBadge}>
+                            <Text style={styles.noDuplicatesText}>✅ 0 Duplicate Accounts Found</Text>
+                        </View>
+                    )}
+                </View>
+            )}
+
+            {activeTab === "Duplicates" && !loading && (
+                <View style={styles.duplicatesHeaderBanner}>
+                    <Text style={styles.duplicatesHeaderTitle}>
+                        🔁 Duplicate Accounts ({data.length})
+                    </Text>
+                    <Text style={styles.blockedHeaderBannerSub}>
+                        Select duplicate accounts one by one to delete, or delete all at once. Primary accounts are preserved.
+                    </Text>
+                    {data.length > 0 && (
+                        <View style={[styles.duplicateActionsRow, { marginTop: 10 }]}>
+                            <TouchableOpacity
+                                style={styles.selectAllDupBtn}
+                                onPress={toggleSelectAllDuplicates}
+                                activeOpacity={0.8}
+                            >
+                                <Text style={styles.selectAllDupBtnText}>
+                                    {selectedDuplicateIds.length === data.length ? "Deselect All" : "Select All"}
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.deleteSelectedDupBtn,
+                                    selectedDuplicateIds.length === 0 && { opacity: 0.45 },
+                                ]}
+                                onPress={handleDeleteSelectedDuplicates}
+                                disabled={selectedDuplicateIds.length === 0}
+                                activeOpacity={0.8}
+                            >
+                                <Text style={styles.deleteDuplicatesBtnText}>
+                                    Delete Selected ({selectedDuplicateIds.length})
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={styles.deleteAllDupBtn}
+                                onPress={handleDeleteDuplicateAccounts}
+                                activeOpacity={0.8}
+                            >
+                                <Text style={styles.deleteDuplicatesBtnText}>
+                                    Delete All ({data.length})
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
+                </View>
+            )}
+
+            {activeTab === "Blocked" && !loading && (
+                <View style={styles.blockedHeaderBanner}>
+                    <Text style={styles.blockedHeaderBannerTitle}>
+                        🚫 Blocked Users & Devices ({userCounts.blocked})
+                    </Text>
+                    <Text style={styles.blockedHeaderBannerSub}>
+                        Users blocked due to multiple phone number or failed OTP login attempts on the same device.
+                    </Text>
+                </View>
+            )}
 
             {activeTab === "Messages" && (
                 <TouchableOpacity
@@ -1719,19 +2775,37 @@ export default function AdminPanelScreen({ navigation }) {
                 </View>
             ) : activeTab === "Quiz" ? (
                 renderQuizSettings()
+            ) : activeTab === "Games" ? (
+                renderGamesSettings()
             ) : activeTab === "Version" ? (
                 renderVersionSettings()
             ) : (
                 <FlatList
-                    data={data}
+                    data={
+                        activeTab === "Users"
+                            ? data.filter((u) => {
+                                if (userFilter === "active") return (u.activityTier ?? 3) <= 1;
+                                if (userFilter === "inactive") return (u.activityTier ?? 3) >= 2;
+                                if (userFilter === "duplicates") return Boolean(u.isDuplicate);
+                                if (userFilter === "blocked") return Boolean(u.isDeviceBlocked);
+                                return true;
+                            })
+                            : data
+                    }
                     keyExtractor={(item) => item.id}
                     renderItem={
-                        activeTab === "Users" ? renderUserItem :
+                        (activeTab === "Users" || activeTab === "Blocked" || activeTab === "Duplicates") ? renderUserItem :
                             activeTab === "Messages" ? renderMessageItem :
                                 activeTab === "Chats" ? renderChatItem :
                                     renderWithdrawItem
                     }
-                    ListEmptyComponent={<Text style={styles.empty}>No {activeTab} data found</Text>}
+                    ListEmptyComponent={
+                        <Text style={styles.empty}>
+                            {activeTab === "Users" && userFilter !== "all"
+                                ? `No ${userFilter} users found`
+                                : `No ${activeTab} data found`}
+                        </Text>
+                    }
                     contentContainerStyle={{ padding: 15 }}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
                 />
@@ -1826,71 +2900,43 @@ export default function AdminPanelScreen({ navigation }) {
                         {fraudModalTab === "coins" ? (
                             (() => {
                                 const activeTx = liveUserTransactions.length > 0 ? liveUserTransactions : (selectedUserForFraud?.transactions || []);
-                                let watchCoins = 0;
-                                let watchCount = 0;
-                                let dailyBonusCoins = 0;
-                                let dailyBonusCount = 0;
-                                let quizCoins = 0;
-                                let quizCount = 0;
-                                let adminCoins = 0;
-                                let refundCoins = 0;
-                                let otherCoins = 0;
-
-                                activeTx.forEach(t => {
-                                    const amt = parseInt(t.amount) || 0;
-                                    const type = (t.transaction_type || "").toLowerCase();
-                                    const desc = (t.description || "").toLowerCase();
-
-                                    if (type.includes("ad") || desc.includes("watched") || desc.includes("rewarded ad") || desc.includes("ad reward")) {
-                                        watchCoins += amt;
-                                        watchCount += 1;
-                                    } else if (type.includes("daily") || desc.includes("daily") || desc.includes("spin") || desc.includes("bonus")) {
-                                        dailyBonusCoins += amt;
-                                        dailyBonusCount += 1;
-                                    } else if (type.includes("quiz") || desc.includes("quiz")) {
-                                        quizCoins += amt;
-                                        quizCount += 1;
-                                    } else if (type.includes("admin") || type.includes("manual") || desc.includes("admin") || desc.includes("edit")) {
-                                        adminCoins += amt;
-                                    } else if (type.includes("refund") || desc.includes("refund")) {
-                                        refundCoins += amt;
-                                    } else if (amt > 0) {
-                                        otherCoins += amt;
-                                    }
-                                });
-
                                 const currentBal = selectedUserForFraud?.walletBalance || 0;
                                 const totalPaid = selectedUserForFraud?.withdrawStats?.totalPaidCoins || 0;
                                 const totalPending = selectedUserForFraud?.withdrawStats?.totalPendingCoins || 0;
                                 const totalWithdrawn = totalPaid + totalPending;
 
-                                const loggedTasksTotal = watchCoins + dailyBonusCoins + quizCoins + adminCoins + otherCoins;
-                                const totalEarned = Math.max(loggedTasksTotal, currentBal + totalWithdrawn);
-
-                                // If user has coins not logged individually in wallet_transactions, reconcile gracefully:
-                                if (totalEarned > loggedTasksTotal) {
-                                    const diff = totalEarned - loggedTasksTotal;
-                                    if (watchCoins === 0 && diff > 0) {
-                                        watchCoins = diff;
-                                        watchCount = Math.floor(diff / 10);
-                                    } else {
-                                        otherCoins += diff;
-                                    }
-                                }
+                                const {
+                                    watchCoins,
+                                    watchCount,
+                                    dailyBonusCoins,
+                                    dailyBonusCount,
+                                    gameCoins,
+                                    gameCount,
+                                    quizCoins,
+                                    quizCount,
+                                    quizRewardCoins,
+                                    quizRewardCount,
+                                    quizPenaltyCoins,
+                                    quizPenaltyCount,
+                                    adminCoins,
+                                    adminCount,
+                                    otherCoins,
+                                    totalEarnedCoins: totalEarned,
+                                } = summarizeCoinSources(
+                                    activeTx,
+                                    selectedUserForFraud?.coinStats?.adminCoins || 0,
+                                    currentBal,
+                                    totalWithdrawn
+                                );
 
                                 const filteredTx = activeTx.filter(t => {
                                     if (coinFilter === "all") return true;
-                                    const type = (t.transaction_type || "").toLowerCase();
-                                    const desc = (t.description || "").toLowerCase();
-                                    if (coinFilter === "watch") {
-                                        return type.includes("ad") || desc.includes("watched") || desc.includes("rewarded ad");
-                                    }
-                                    if (coinFilter === "daily") {
-                                        return type.includes("daily") || desc.includes("spin");
-                                    }
-                                    if (coinFilter === "quiz") {
-                                        return type.includes("quiz");
-                                    }
+                                    const key = classifyAdminTxSource(t).key;
+                                    if (coinFilter === "watch") return key === "watch";
+                                    if (coinFilter === "daily") return key === "daily";
+                                    if (coinFilter === "game") return key === "game";
+                                    if (coinFilter === "quiz") return key === "quiz_reward" || key === "quiz_penalty";
+                                    if (coinFilter === "admin") return key === "admin";
                                     return true;
                                 });
 
@@ -1936,15 +2982,24 @@ export default function AdminPanelScreen({ navigation }) {
                                                 <Text style={[styles.coinSourceCardVal, { color: "#f59e0b" }]}>{dailyBonusCoins} Coins</Text>
                                                 <Text style={styles.coinSourceCardSub}>{dailyBonusCount} spins claimed</Text>
                                             </View>
+                                             <View style={styles.coinSourceCard}>
+                                                 <Text style={styles.coinSourceCardLabel}>🧠 Quiz Net (+2 / -1)</Text>
+                                                 <Text style={[styles.coinSourceCardVal, { color: quizCoins < 0 ? "#ef4444" : "#a855f7" }]}>{quizCoins} Coins</Text>
+                                                 <Text style={styles.coinSourceCardSub}>
+                                                     +{quizRewardCoins} ({quizRewardCount} win) • -{quizPenaltyCoins} ({quizPenaltyCount} wrong)
+                                                 </Text>
+                                             </View>
                                             <View style={styles.coinSourceCard}>
-                                                <Text style={styles.coinSourceCardLabel}>🧠 Quiz Trivia</Text>
-                                                <Text style={[styles.coinSourceCardVal, { color: "#a855f7" }]}>{quizCoins} Coins</Text>
-                                                <Text style={styles.coinSourceCardSub}>{quizCount} games won</Text>
+                                                <Text style={styles.coinSourceCardLabel}>🎮 Play Games</Text>
+                                                <Text style={[styles.coinSourceCardVal, { color: "#f472b6" }]}>{gameCoins} Coins</Text>
+                                                <Text style={styles.coinSourceCardSub}>{gameCount} games completed</Text>
                                             </View>
                                             <View style={styles.coinSourceCard}>
-                                                <Text style={styles.coinSourceCardLabel}>⚙️ Other / Welcome</Text>
-                                                <Text style={[styles.coinSourceCardVal, { color: "#cbd5e1" }]}>{otherCoins + adminCoins} Coins</Text>
-                                                <Text style={styles.coinSourceCardSub}>bonuses & credits</Text>
+                                                <Text style={styles.coinSourceCardLabel}>👑 Admin Added</Text>
+                                                <Text style={[styles.coinSourceCardVal, { color: "#facc15" }]}>{adminCoins} Coins</Text>
+                                                <Text style={styles.coinSourceCardSub}>
+                                                    {otherCoins > 0 ? `+${otherCoins} other credits` : "added by admin"}
+                                                </Text>
                                             </View>
                                             <View style={styles.coinSourceCard}>
                                                 <Text style={styles.coinSourceCardLabel}>📥 Total Earned</Text>
@@ -1987,6 +3042,22 @@ export default function AdminPanelScreen({ navigation }) {
                                                     🧠 Quiz ({quizCount})
                                                 </Text>
                                             </TouchableOpacity>
+                                            <TouchableOpacity
+                                                style={[styles.filterChip, coinFilter === "game" && styles.filterChipActive]}
+                                                onPress={() => setCoinFilter("game")}
+                                            >
+                                                <Text style={[styles.filterChipText, coinFilter === "game" && styles.filterChipTextActive]}>
+                                                    🎮 Games ({gameCount})
+                                                </Text>
+                                            </TouchableOpacity>
+                                            <TouchableOpacity
+                                                style={[styles.filterChip, coinFilter === "admin" && styles.filterChipActive]}
+                                                onPress={() => setCoinFilter("admin")}
+                                            >
+                                                <Text style={[styles.filterChipText, coinFilter === "admin" && styles.filterChipTextActive]}>
+                                                    👑 Admin ({adminCount})
+                                                </Text>
+                                            </TouchableOpacity>
                                         </View>
 
                                         {/* Full Transaction History Ledger */}
@@ -2003,26 +3074,20 @@ export default function AdminPanelScreen({ navigation }) {
                                             </View>
                                         ) : (
                                             filteredTx.map((t, idx) => {
-                                                const typeStr = (t.transaction_type || "").toLowerCase();
-                                                const descStr = (t.description || "").toLowerCase();
-                                                const amt = parseInt(t.amount) || 0;
+                                                const srcInfo = classifyAdminTxSource(t);
+                                                const amt = parseInt(t.amount, 10) || 0;
                                                 const isPositive = amt >= 0;
-
-                                                let icon = "🪙";
-                                                if (typeStr.includes("ad") || descStr.includes("watched")) icon = "📺";
-                                                else if (typeStr.includes("daily") || descStr.includes("spin")) icon = "🎁";
-                                                else if (typeStr.includes("quiz")) icon = "🧠";
-                                                else if (typeStr.includes("refund")) icon = "↩️";
-                                                else if (typeStr.includes("admin")) icon = "⚙️";
-                                                else if (typeStr.includes("withdraw")) icon = "💸";
 
                                                 return (
                                                     <View key={t.id || idx} style={styles.txCard}>
                                                         <View style={styles.txCardHeader}>
                                                             <View style={{ flexDirection: "row", alignItems: "center", flex: 1, marginRight: 8 }}>
-                                                                <Text style={{ fontSize: 16, marginRight: 8 }}>{icon}</Text>
+                                                                <Text style={{ fontSize: 16, marginRight: 8 }}>{srcInfo.icon}</Text>
                                                                 <View style={{ flex: 1 }}>
-                                                                    <Text style={styles.txCardTitle} numberOfLines={1}>
+                                                                    <Text style={[styles.txCardTitle, { color: srcInfo.color }]} numberOfLines={1}>
+                                                                        {srcInfo.label}
+                                                                    </Text>
+                                                                    <Text style={styles.txCardDate} numberOfLines={1}>
                                                                         {t.description || t.transaction_type || "Coin Transaction"}
                                                                     </Text>
                                                                     <Text style={styles.txCardDate}>
@@ -3287,5 +4352,363 @@ const styles = StyleSheet.create({
         fontSize: 16,
         fontWeight: "bold",
         paddingHorizontal: 2,
-    }
+    },
+    usersSummaryWrapper: {
+        backgroundColor: "#111827",
+        borderBottomWidth: 1,
+        borderBottomColor: "#1e293b",
+    },
+    usersSummaryBar: {
+        flexDirection: "row",
+        backgroundColor: "#111827",
+        paddingHorizontal: 12,
+        paddingTop: 10,
+        paddingBottom: 6,
+        gap: 8,
+    },
+    sessionTotalsRow: {
+        flexDirection: "row",
+        paddingHorizontal: 12,
+        paddingBottom: 10,
+        gap: 8,
+    },
+    sessionTotalChip: {
+        flex: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        backgroundColor: "#0f172a",
+        borderRadius: 8,
+        paddingVertical: 6,
+        paddingHorizontal: 10,
+        borderWidth: 1,
+        borderColor: "#1e293b",
+    },
+    sessionTotalLabel: {
+        color: "#94a3b8",
+        fontSize: 11,
+        fontWeight: "600",
+    },
+    sessionTotalValue: {
+        fontSize: 14,
+        fontWeight: "800",
+    },
+    usersSummaryChip: {
+        flex: 1,
+        backgroundColor: "#1e293b",
+        borderRadius: 10,
+        paddingVertical: 8,
+        paddingHorizontal: 6,
+        alignItems: "center",
+        borderWidth: 1,
+        borderColor: "#334155",
+    },
+    usersSummaryLabel: {
+        color: "#94a3b8",
+        fontSize: 10,
+        fontWeight: "600",
+        marginBottom: 2,
+    },
+    usersSummaryValue: {
+        fontSize: 15,
+        fontWeight: "800",
+    },
+    sessionInfoBox: {
+        backgroundColor: "#0f172a",
+        borderRadius: 10,
+        padding: 10,
+        marginTop: 4,
+        marginBottom: 6,
+        borderWidth: 1,
+        borderColor: "#1e293b",
+    },
+    sessionHeaderRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 8,
+    },
+    activityBadge: {
+        flexDirection: "row",
+        alignItems: "center",
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 12,
+        borderWidth: 1,
+        backgroundColor: "rgba(15, 23, 42, 0.9)",
+    },
+    activityBadgeDot: {
+        width: 7,
+        height: 7,
+        borderRadius: 4,
+        marginRight: 5,
+    },
+    activityBadgeText: {
+        fontSize: 11,
+        fontWeight: "700",
+    },
+    authStateBadge: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    authStateIn: {
+        backgroundColor: "rgba(34, 197, 94, 0.12)",
+        borderColor: "rgba(34, 197, 94, 0.35)",
+    },
+    authStateOut: {
+        backgroundColor: "rgba(239, 68, 68, 0.12)",
+        borderColor: "rgba(239, 68, 68, 0.35)",
+    },
+    authStateText: {
+        fontSize: 11,
+        fontWeight: "700",
+    },
+    sessionInfoText: {
+        color: "#94a3b8",
+        fontSize: 12,
+        marginBottom: 4,
+    },
+    sessionInfoValue: {
+        color: "#e2e8f0",
+        fontWeight: "600",
+    },
+    sessionCountsRow: {
+        flexDirection: "row",
+        gap: 8,
+        marginTop: 6,
+        marginBottom: 2,
+    },
+    sessionCountPill: {
+        flex: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        backgroundColor: "#111827",
+        borderRadius: 8,
+        paddingHorizontal: 9,
+        paddingVertical: 6,
+        borderWidth: 1,
+        borderColor: "#1e293b",
+    },
+    sessionCountLabel: {
+        color: "#94a3b8",
+        fontSize: 11,
+        fontWeight: "600",
+    },
+    sessionCountValue: {
+        fontSize: 13,
+        fontWeight: "800",
+    },
+    blockedAlertBox: {
+        marginTop: 6,
+        paddingTop: 6,
+        borderTopWidth: 1,
+        borderTopColor: "#1e293b",
+    },
+    blockedAlertRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+    },
+    blockedMetaText: {
+        color: "#fca5a5",
+        fontSize: 11,
+        marginTop: 3,
+    },
+    blockedNamePill: {
+        backgroundColor: "rgba(239, 68, 68, 0.18)",
+        borderWidth: 1,
+        borderColor: "#ef4444",
+        paddingHorizontal: 6,
+        paddingVertical: 1,
+        borderRadius: 6,
+    },
+    blockedNamePillText: {
+        color: "#f87171",
+        fontSize: 9,
+        fontWeight: "800",
+    },
+    blockedHeaderBanner: {
+        backgroundColor: "rgba(239, 68, 68, 0.1)",
+        borderBottomWidth: 1,
+        borderBottomColor: "rgba(239, 68, 68, 0.3)",
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+    },
+    blockedHeaderBannerTitle: {
+        color: "#f87171",
+        fontSize: 14,
+        fontWeight: "800",
+    },
+    blockedHeaderBannerSub: {
+        color: "#cbd5e1",
+        fontSize: 11,
+        marginTop: 2,
+    },
+    blockedAlertText: {
+        color: "#f87171",
+        fontSize: 11,
+        fontWeight: "700",
+        flex: 1,
+        marginRight: 8,
+    },
+    unblockMiniBtn: {
+        backgroundColor: "rgba(34, 197, 94, 0.15)",
+        borderWidth: 1,
+        borderColor: "#22c55e",
+        borderRadius: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+    },
+    unblockMiniText: {
+        color: "#22c55e",
+        fontSize: 11,
+        fontWeight: "700",
+    },
+    adminAddedBanner: {
+        marginTop: 8,
+        backgroundColor: "rgba(250, 204, 21, 0.1)",
+        borderWidth: 1,
+        borderColor: "rgba(250, 204, 21, 0.35)",
+        borderRadius: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+    },
+    adminAddedTitle: {
+        color: "#facc15",
+        fontSize: 12,
+        fontWeight: "700",
+    },
+    adminAddedSub: {
+        color: "#94a3b8",
+        fontSize: 10,
+        marginTop: 1,
+    },
+    adminAddedValue: {
+        color: "#facc15",
+        fontSize: 14,
+        fontWeight: "800",
+        marginLeft: 8,
+    },
+    duplicateNamePill: {
+        backgroundColor: "rgba(245, 158, 11, 0.18)",
+        borderWidth: 1,
+        borderColor: "#f59e0b",
+        paddingHorizontal: 6,
+        paddingVertical: 1,
+        borderRadius: 6,
+    },
+    duplicateNamePillText: {
+        color: "#fbbf24",
+        fontSize: 9,
+        fontWeight: "800",
+    },
+    duplicateReasonText: {
+        color: "#fbbf24",
+        fontSize: 11,
+        fontWeight: "600",
+        marginTop: 5,
+    },
+    duplicateBar: {
+        backgroundColor: "#111827",
+        paddingHorizontal: 12,
+        paddingBottom: 10,
+        borderBottomWidth: 1,
+        borderBottomColor: "#1e293b",
+    },
+    deleteDuplicatesBtn: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: "#b45309",
+        borderWidth: 1,
+        borderColor: "#f59e0b",
+        borderRadius: 10,
+        paddingVertical: 9,
+        paddingHorizontal: 12,
+    },
+    deleteDuplicatesBtnText: {
+        color: "#fff",
+        fontSize: 13,
+        fontWeight: "800",
+    },
+    noDuplicatesBadge: {
+        alignItems: "center",
+        paddingVertical: 6,
+        borderRadius: 8,
+        backgroundColor: "rgba(34, 197, 94, 0.08)",
+        borderWidth: 1,
+        borderColor: "rgba(34, 197, 94, 0.25)",
+    },
+    noDuplicatesText: {
+        color: "#4ade80",
+        fontSize: 12,
+        fontWeight: "700",
+    },
+    cardSelectedDuplicate: {
+        borderColor: "#f59e0b",
+        borderWidth: 1.5,
+        backgroundColor: "#231f16",
+    },
+    dupCheckboxBtn: {
+        marginRight: 8,
+        padding: 2,
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    duplicatePrimaryRef: {
+        color: "#94a3b8",
+        fontSize: 10,
+        marginTop: 2,
+    },
+    duplicateActionsRow: {
+        flexDirection: "row",
+        gap: 8,
+        alignItems: "center",
+    },
+    duplicatesHeaderBanner: {
+        backgroundColor: "rgba(245, 158, 11, 0.1)",
+        borderBottomWidth: 1,
+        borderBottomColor: "rgba(245, 158, 11, 0.35)",
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+    },
+    duplicatesHeaderTitle: {
+        color: "#fbbf24",
+        fontSize: 14,
+        fontWeight: "800",
+    },
+    selectAllDupBtn: {
+        flex: 1,
+        backgroundColor: "#1e293b",
+        borderWidth: 1,
+        borderColor: "#475569",
+        borderRadius: 8,
+        paddingVertical: 8,
+        alignItems: "center",
+    },
+    selectAllDupBtnText: {
+        color: "#e2e8f0",
+        fontSize: 12,
+        fontWeight: "700",
+    },
+    deleteSelectedDupBtn: {
+        flex: 1.3,
+        backgroundColor: "#d97706",
+        borderRadius: 8,
+        paddingVertical: 8,
+        alignItems: "center",
+    },
+    deleteAllDupBtn: {
+        flex: 1.1,
+        backgroundColor: "#dc2626",
+        borderRadius: 8,
+        paddingVertical: 8,
+        alignItems: "center",
+    },
 });
