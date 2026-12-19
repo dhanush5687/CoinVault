@@ -3,6 +3,7 @@ import {
     AdEventType,
 } from "react-native-google-mobile-ads";
 import { ADMOB_INTERSTITIAL_ID } from "@env";
+import { markFullscreenAdStarted, markFullscreenAdClosed } from "./adLifecycle";
 
 // Real production Live Ad Unit ID
 const LIVE_INTERSTITIAL_ID = ADMOB_INTERSTITIAL_ID || "ca-app-pub-2490251867268823/2427667725";
@@ -108,13 +109,15 @@ const showLoadedAd = (onClosed) => {
     }
 
     try {
-        if (onClosed) {
-            const closeListener = interstitialAd.addAdEventListener(AdEventType.CLOSED, () => {
-                closeListener();
-                onClosed(true);
-            });
-        }
+        markFullscreenAdStarted();
+        const closeListener = interstitialAd.addAdEventListener(AdEventType.CLOSED, () => {
+            closeListener();
+            markFullscreenAdClosed();
+            if (onClosed) onClosed(true);
+        });
         interstitialAd.show().catch(e => {
+            closeListener();
+            markFullscreenAdClosed();
             console.log("❌ AdMob: Interstitial Show Error:", e.message);
             isLoaded = false;
             interstitialAd = null;
@@ -122,6 +125,7 @@ const showLoadedAd = (onClosed) => {
             loadInterstitialAd();
         });
     } catch (e) {
+        markFullscreenAdClosed();
         console.log("❌ AdMob: Interstitial Show Catch:", e.message);
         isLoaded = false;
         interstitialAd = null;

@@ -1,6 +1,11 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import useGameTapAd from '../src/hooks/useGameTapAd';
+import {
+  markFullscreenAdStarted,
+  markFullscreenAdClosed,
+  isFullscreenAdRecentlyActive,
+} from '../src/ads/adLifecycle';
 
 const mockShowInterstitialAd = jest.fn((cb) => cb && cb(true));
 const mockLoadInterstitialAd = jest.fn();
@@ -58,5 +63,12 @@ describe('useGameTapAd', () => {
       hookApi.showGameAdNow();
     });
     expect(mockShowInterstitialAd).toHaveBeenCalledTimes(3);
+  });
+
+  test('adLifecycle suppresses AppOpenAd during and immediately after fullscreen ads', () => {
+    markFullscreenAdStarted();
+    expect(isFullscreenAdRecentlyActive(15000)).toBe(true);
+    markFullscreenAdClosed();
+    expect(isFullscreenAdRecentlyActive(15000)).toBe(true);
   });
 });

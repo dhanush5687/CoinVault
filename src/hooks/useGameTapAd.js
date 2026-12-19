@@ -14,12 +14,14 @@ import {
  * Shared game ad trigger hook:
  * - Plays an ad (Interstitial first, falling back to Rewarded) every 2 valid taps
  * - Exposes `showGameAdNow` for explicit triggers like Tic-Tac-Toe refresh
- * - Prevents overlapping ad requests and cleans up timers on unmount
+ * - Notifies `onAdStart` / `onAdEnd` so timers/animations pause cleanly without resetting
  */
-export default function useGameTapAd() {
+export default function useGameTapAd({ onAdStart, onAdEnd } = {}) {
   const tapCountRef = useRef(0);
   const isShowingAdRef = useRef(false);
   const unlockTimerRef = useRef(null);
+  const callbacksRef = useRef({ onAdStart, onAdEnd });
+  callbacksRef.current = { onAdStart, onAdEnd };
 
   useEffect(() => {
     loadInterstitialAd();
@@ -35,13 +37,20 @@ export default function useGameTapAd() {
   const showGameAdNow = useCallback(() => {
     if (isShowingAdRef.current) return;
     isShowingAdRef.current = true;
+    try {
+      callbacksRef.current.onAdStart?.();
+    } catch {}
 
     const releaseLock = () => {
       if (unlockTimerRef.current) {
         clearTimeout(unlockTimerRef.current);
         unlockTimerRef.current = null;
       }
+      if (!isShowingAdRef.current) return;
       isShowingAdRef.current = false;
+      try {
+        callbacksRef.current.onAdEnd?.();
+      } catch {}
       loadInterstitialAd();
       preloadRewardedAds();
     };

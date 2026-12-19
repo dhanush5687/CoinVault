@@ -3,6 +3,7 @@ import {
   AdEventType,
 } from "react-native-google-mobile-ads";
 import { ADMOB_APP_OPEN_ID } from "@env";
+import { isFullscreenAdRecentlyActive } from "./adLifecycle";
 
 const LIVE_APP_OPEN_ID = ADMOB_APP_OPEN_ID || "ca-app-pub-2490251867268823/2498586385";
 
@@ -66,6 +67,9 @@ export const loadAppOpenAd = () => {
 };
 
 export const showAppOpenAd = () => {
+  if (isFullscreenAdRecentlyActive(15000)) {
+    return;
+  }
   if (isLoaded && appOpenAd) {
     try {
       appOpenAd.show().catch((e) => {

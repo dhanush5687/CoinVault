@@ -4,6 +4,7 @@ import {
   AdEventType,
 } from "react-native-google-mobile-ads";
 import { ADMOB_REWARDED_ID } from "@env";
+import { markFullscreenAdStarted, markFullscreenAdClosed } from "./adLifecycle";
 
 // Real production Live Rewarded Ad Unit ID
 const LIVE_REWARDED_ID = ADMOB_REWARDED_ID || "ca-app-pub-2490251867268823/3936964593";
@@ -106,6 +107,7 @@ export const preloadRewardedAds = () => {
 const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
   let rewardClaimed = false;
   isShowingAd = true;
+  markFullscreenAdStarted();
 
   const onEarned = ad.addAdEventListener(
     RewardedAdEventType.EARNED_REWARD,
@@ -124,6 +126,7 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
       onAdClosed();
       onError();
       isShowingAd = false;
+      markFullscreenAdClosed();
       console.log("🎬 AdMob: Rewarded Closed");
       if (onClosed) onClosed(rewardClaimed);
       // Immediately preload the next ad
@@ -135,6 +138,7 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
     onAdClosed();
     onError();
     isShowingAd = false;
+    markFullscreenAdClosed();
     console.log("❌ AdMob: Show Error Event:", err.message);
     if (onNoAds) onNoAds();
     preloadRewardedAds();
@@ -143,12 +147,14 @@ const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
   try {
     ad.show().catch(e => {
       isShowingAd = false;
+      markFullscreenAdClosed();
       console.log("❌ AdMob: Show Promise Catch:", e.message);
       if (onNoAds) onNoAds();
       preloadRewardedAds();
     });
   } catch (e) {
     isShowingAd = false;
+    markFullscreenAdClosed();
     console.log("❌ AdMob: Show Global Catch:", e.message);
     if (onNoAds) onNoAds();
     preloadRewardedAds();

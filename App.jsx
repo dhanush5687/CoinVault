@@ -105,11 +105,24 @@ import OnAirUpdateScreen from "./src/components/OnAirUpdateScreen";
 import { createResilientOtaResolver } from "./src/services/otaResolver";
 import { setActiveScreenName, startScreenTimeTracking } from "./src/services/screenTimeService";
 import { initPushNotifications } from "./src/services/pushNotificationService";
+import { isFullscreenAdRecentlyActive } from "./src/ads/adLifecycle";
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
+const IN_GAME_OR_MEDIA_ROUTES = new Set([
+    "PlayGames",
+    "MemoryGame",
+    "TicTacToeGame",
+    "MathBlitzGame",
+    "ReactionGame",
+    "ColorSequenceGame",
+    "Quiz",
+    "Watch",
+]);
 
 function App() {
+    const currentRouteRef = React.useRef("");
+    const pendingForceReloadRef = React.useRef(false);
 
     /* ================= ADMOB & APP STATE ================= */
     useEffect(() => {
@@ -131,13 +144,16 @@ function App() {
         };
         initAds();
 
-        // Show AppOpen on App Foreground & check for OTA updates
+        // Show AppOpen on App Foreground & check for OTA updates (never interrupt active games or post-ad return)
         let lastOtaCheckMs = Date.now();
         let isCheckingOta = false;
         const { AppState } = require("react-native");
         const subscription = AppState.addEventListener("change", (nextAppState) => {
             if (nextAppState === "active") {
-                showAppOpenAd();
+                const inProtectedFlow = IN_GAME_OR_MEDIA_ROUTES.has(currentRouteRef.current);
+                if (!inProtectedFlow && !isFullscreenAdRecentlyActive(15000)) {
+                    showAppOpenAd();
+                }
                 const now = Date.now();
                 if (!__DEV__ && !isCheckingOta && now - lastOtaCheckMs > 60000) {
                     lastOtaCheckMs = now;
@@ -147,7 +163,11 @@ function App() {
                             if (!info) return;
                             const updated = await info.updateBundle();
                             if (updated && info.shouldForceUpdate) {
-                                await HotUpdater.reload();
+                                if (IN_GAME_OR_MEDIA_ROUTES.has(currentRouteRef.current)) {
+                                    pendingForceReloadRef.current = true;
+                                } else {
+                                    await HotUpdater.reload();
+                                }
                             }
                         })
                         .catch(() => {})
@@ -202,11 +222,24 @@ function App() {
                     ref={navigationRef}
                     onReady={() => {
                         const route = navigationRef.getCurrentRoute();
-                        if (route?.name) setActiveScreenName(route.name);
+                        if (route?.name) {
+                            currentRouteRef.current = route.name;
+                            setActiveScreenName(route.name);
+                        }
                     }}
                     onStateChange={() => {
                         const route = navigationRef.getCurrentRoute();
-                        if (route?.name) setActiveScreenName(route.name);
+                        if (route?.name) {
+                            currentRouteRef.current = route.name;
+                            setActiveScreenName(route.name);
+                            if (
+                                pendingForceReloadRef.current &&
+                                !IN_GAME_OR_MEDIA_ROUTES.has(route.name)
+                            ) {
+                                pendingForceReloadRef.current = false;
+                                HotUpdater.reload().catch(() => {});
+                            }
+                        }
                     }}
                 >
                     <Stack.Navigator screenOptions={{ headerShown: false }}>

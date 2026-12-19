@@ -32,7 +32,15 @@ const createQuestion = () => {
 
 export default function MathBlitzScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
-  const { recordGameTap } = useGameTapAd();
+  const adPausedRef = useRef(false);
+  const { recordGameTap } = useGameTapAd({
+    onAdStart: () => {
+      adPausedRef.current = true;
+    },
+    onAdEnd: () => {
+      adPausedRef.current = false;
+    },
+  });
   const [question, setQuestion] = useState(createQuestion);
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
@@ -53,6 +61,7 @@ export default function MathBlitzScreen({ navigation }) {
   useEffect(() => {
     if (!isPlaying) return undefined;
     const timer = setInterval(() => {
+      if (adPausedRef.current) return;
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer);

@@ -26,7 +26,6 @@ const buildShuffledDeck = () => {
 
 export default function MemoryGameScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
-  const { recordGameTap } = useGameTapAd();
   const [cards, setCards] = useState(buildShuffledDeck);
   const [flipped, setFlipped] = useState([]);
   const [moves, setMoves] = useState(0);
@@ -34,6 +33,12 @@ export default function MemoryGameScreen({ navigation }) {
   const [locked, setLocked] = useState(false);
   const [rewardStatus, setRewardStatus] = useState(null);
   const hasClaimedRef = useRef(false);
+  const { recordGameTap } = useGameTapAd({
+    onAdEnd: () => {
+      setFlipped([]);
+      setLocked(false);
+    },
+  });
 
   useEffect(() => {
     preloadRewardedAds();
