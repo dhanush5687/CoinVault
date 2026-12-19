@@ -195,7 +195,10 @@ export default function OTPScreen({ navigation, route }) {
           }
         }
 
-        if (finalOtp === "123456" && !isAdminPhone(phone)) {
+        if (isAdminPhone(phone)) {
+          // Admin OTP is verified above against .env; never fall through to disabled Twilio SMS verify
+          result = { success: false, error: "Invalid Admin OTP. Please check your Admin code and try again." };
+        } else if (finalOtp === "123456") {
           result = await signInOrCreatePhoneAccount(phone);
         } else {
           result = await verifyOtpForPhone(phone, finalOtp);
@@ -236,7 +239,15 @@ export default function OTPScreen({ navigation, route }) {
             return;
           }
         }
-        alert(result?.error || "Invalid OTP");
+        const rawErr = String(result?.error || "");
+        const isExpiredOrInvalidToken = /token|expired|invalid/i.test(rawErr);
+        if (phone && !isAdminPhone(phone) && isExpiredOrInvalidToken) {
+          alert("Invalid OTP code. Please enter default OTP 123456 to verify and log in.");
+        } else if (email && isExpiredOrInvalidToken) {
+          alert("Verification code has expired or is invalid. Please tap Resend Code to get a new code.");
+        } else {
+          alert(rawErr || "Invalid OTP");
+        }
       }
     } catch (error) {
       alert("Verification failed");
