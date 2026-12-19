@@ -3,7 +3,7 @@
 
 import DeviceInfo from "react-native-device-info";
 import database from "@react-native-firebase/database";
-import { Linking, Platform } from "react-native";
+import { Linking } from "react-native";
 
 export const getInstalledVersionInfo = () => {
     const version = DeviceInfo.getVersion() || "1.8";

@@ -9,6 +9,7 @@ if (existsSync(".env.hotupdater") && typeof (process as any).loadEnvFile === "fu
 }
 
 export default defineConfig({
+  updateStrategy: "appVersion",
   build: bare({
     enableHermes: true,
   }),
