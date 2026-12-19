@@ -68,7 +68,6 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { Linking, StatusBar } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-// import { withStallion } from 'react-native-stallion';
 import { HotUpdater } from '@hot-updater/react-native';
 import InAppNotificationBanner from "./src/components/InAppNotificationBanner";
 import ErrorBoundary from "./src/components/ErrorBoundary";
