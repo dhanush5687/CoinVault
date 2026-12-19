@@ -1,6 +1,6 @@
 # CoinVault (FaceVaultApp) — Production Release Guide
 
-This document describes the reproducible build and release procedures for **CoinVault** (`com.facevaultapp`).
+This document describes the reproducible build, verification, OTA, and rollback procedures for **CoinVault** (`com.facevaultapp`).
 
 ---
 
@@ -8,49 +8,61 @@ This document describes the reproducible build and release procedures for **Coin
 
 - **Node.js**: v20+ / v22+
 - **JDK**: Java 17 (Azul Zulu 17 or OpenJDK 17 recommended for React Native 0.83+)
-- **Android SDK**: Build-Tools 36.0.0, API Level 36 (`compileSdk 36`, `targetSdk 36`)
-- **Android Keystore**: `android/app/CoinVault.jks` (Keep backed up safely offline)
+- **Android SDK**: Build-Tools `36.0.0`, `compileSdk 36`, `targetSdk 36`, `minSdk 24`
+- **Android Release Keystore**: Dedicated rotated upload keystore (`android/app/<your-keystore>.jks`) stored safely offline / CI secret vault — **never committed to git**.
+- **HotUpdater RSA Signing Keys**: Generated locally (`npx hot-updater keys generate`) under `./keys/` (gitignored), with the public key embedded natively before release.
 
 ---
 
-## 2. Environment Setup
+## 2. Environment Separation (Dev vs. Production)
 
-Create a `.env` file in the project root if not already present, and ensure it contains:
+Keep local `.env` and `.env.hotupdater` untracked (never commit either file or reuse production secrets in dev):
+
 ```ini
 APP_NAME=CoinVault
-VERSION_NAME=1.8
-VERSION_CODE=3
+VERSION_NAME=2.2
+VERSION_CODE=7
 PACKAGE_NAME=com.facevaultapp
 
-RELEASE_STORE_PASSWORD=your_keystore_password
-RELEASE_KEY_ALIAS=android
-RELEASE_KEY_PASSWORD=your_key_password
+# Release Signing (supply locally or via CI secrets; build fails fast if missing)
+RELEASE_STORE_FILE=CoinVault.jks
+RELEASE_STORE_PASSWORD=<STRONG_STORE_PASSWORD>
+RELEASE_KEY_ALIAS=<KEY_ALIAS>
+RELEASE_KEY_PASSWORD=<STRONG_KEY_PASSWORD>
 
-ADMOB_APP_ID=ca-app-pub-2490251867268823~7957128323
-ADMOB_BANNER_ID=ca-app-pub-2490251867268823/5116361111
-ADMOB_INTERSTITIAL_ID=ca-app-pub-2490251867268823/2427667725
-ADMOB_REWARDED_ID=ca-app-pub-2490251867268823/3936964593
-ADMOB_APP_OPEN_ID=ca-app-pub-2490251867268823/2498586385
+# AdMob & Supabase public client IDs
+ADMOB_APP_ID=<ADMOB_APP_ID>
+ADMOB_BANNER_ID=<ADMOB_BANNER_ID>
+ADMOB_INTERSTITIAL_ID=<ADMOB_INTERSTITIAL_ID>
+ADMOB_REWARDED_ID=<ADMOB_REWARDED_ID>
+ADMOB_APP_OPEN_ID=<ADMOB_APP_OPEN_ID>
 
-SUPABASE_URL=https://uwpnfnwqluxhzlnewcgp.supabase.co
-SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6...
+SUPABASE_URL=https://<PROJECT_REF>.supabase.co
+SUPABASE_ANON_KEY=<SUPABASE_PUBLISHABLE_ANON_KEY>
 ```
+
+> **Important:** Never add `ADMIN_OTP`, `ADMIN_PHONES`, `SUPABASE_SERVICE_ROLE_KEY`, or private third-party API keys to `.env` entries imported by `src/`. Store server secrets strictly in Supabase Secrets (`supabase secrets set`).
 
 ---
 
-## 3. Pre-Flight Verification
+## 3. Pre-Flight Quality & Security Gates
 
-Before generating any build for the store, run the automated security scanner:
+Before building any store artifact, all four checks must pass cleanly:
+
 ```bash
 npm run security:scan
+npx tsc --noEmit
+npm test -- --watchman=false --watchAll=false
+npm audit --omit=dev --audit-level=critical
 ```
-All 5 checks must output **`✅`** and exit with code 0.
+
+*(Note: Full JS/TS lint can be inspected cleanly with `npx eslint src/ App.jsx __tests__/`.)*
 
 ---
 
-## 4. Building the Production Release Artifacts
+## 4. Building Production Release Artifacts
 
-### Option A: Generate Android App Bundle (.aab) for Google Play Console (Recommended)
+### Option A: Android App Bundle (`.aab`) for Google Play Console (Recommended)
 ```bash
 # 1. Compile fresh JavaScript production bundle
 npm run android-build
@@ -58,39 +70,42 @@ npm run android-build
 # 2. Build signed Android App Bundle (.aab)
 npm run aab
 ```
-The final bundle is generated at:
-`android/app/build/outputs/bundle/release/app-release.aab`
+Output: `android/app/build/outputs/bundle/release/app-release.aab`
 
-### Option B: Generate Universal APK for Local Testing
+### Option B: Universal APK for Local Verification
 ```bash
 npm run android-build-release
 ```
-The APK is generated at:
-`android/app/build/outputs/apk/release/app-release.apk`
+Output: `android/app/build/outputs/apk/release/app-release.apk`
 
 ---
 
-## 5. Over-the-Air (OTA) Hot Updates
+## 5. Signed Over-the-Air (OTA) Hot Updates & Edge Deployment
 
-When deploying non-native JS/asset bug fixes without app store review:
-```bash
-# Set your rotated service_role key temporarily in your terminal session:
-export HOT_UPDATER_SUPABASE_SERVICE_ROLE_KEY="your_new_service_role_key"
-export HOT_UPDATER_SUPABASE_URL="https://uwpnfnwqluxhzlnewcgp.supabase.co"
-export HOT_UPDATER_SUPABASE_BUCKET_NAME="bundles"
-
-# Deploy update:
-npx hot-updater deploy -p android -c production -m "description of changes"
-```
+1. **Ensure native public key & RSA private key exist:**
+   ```bash
+   npx hot-updater keys generate
+   npx hot-updater keys export-public
+   ```
+   Embed the exported public key in `android/app/src/main/AndroidManifest.xml` (`com.hotupdater.PUBLIC_KEY`) / `ios/FaceVaultApp/Info.plist` (`HOT_UPDATER_PUBLIC_KEY`) prior to native Play Store submission.
+2. **Deploy signed Edge Functions (when backend code changes):**
+   ```bash
+   npm run ota:server:deploy
+   npm run push:server:deploy -- --yes
+   ```
+3. **Deploy signed OTA JS bundle:**
+   ```bash
+   npm run ota -- -m "description of fix"
+   ```
 
 ---
 
 ## 6. Emergency Rollback / Killswitch
 
-If a critical crash or issue is reported:
-1. Open HotUpdater Console:
+1. **Disable / Roll back OTA Bundle:**
    ```bash
-   npx hot-updater console
+   npm run ota:console
    ```
-2. Disable the active deployment or roll back to the prior stable bundle version with 1 click.
-
+   Disable the faulty deployment or promote the previous stable bundle ID.
+2. **Emergency Native Update Enforcement:**
+   Update `/app_config/version` via Admin / Firebase Admin SDK (`forceUpdate: true`, `minVersionCode: <safe_code>`), triggering `MainActivity` Google Play Immediate Update + `ForceUpdateModal`.
