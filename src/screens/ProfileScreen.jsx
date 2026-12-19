@@ -106,13 +106,20 @@ export default function ProfileScreen({ navigation }) {
                 // Fallback to local if no user session (rare)
                 const saved = await AsyncStorage.getItem("USER_PROFILE");
                 if (saved) {
-                    const d = JSON.parse(saved);
-                    setName(d.name || "");
-                    setMobile(d.mobile || "");
-                    setUpi(d.upi || "");
-                    setGender(d.gender || "Male");
-                    setCountry(d.country || "India");
-                    setImage(d.image || "");
+                    let d = null;
+                    try {
+                        d = JSON.parse(saved);
+                    } catch {
+                        d = null;
+                    }
+                    if (d && typeof d === "object") {
+                        setName(d.name || "");
+                        setMobile(d.mobile || "");
+                        setUpi(d.upi || "");
+                        setGender(d.gender || "Male");
+                        setCountry(d.country || "India");
+                        setImage(d.image || "");
+                    }
                 }
             }
         } catch (e) {
@@ -492,7 +499,9 @@ export default function ProfileScreen({ navigation }) {
                             style={[styles.modalOption, { backgroundColor: "#1e293b", borderWidth: 1, borderColor: "#334155" }]}
                             onPress={() => {
                                 setContactVisible(false);
-                                Linking.openURL("mailto:coinvault.app@gmail.com");
+                                Linking.openURL("mailto:coinvault.app@gmail.com").catch(() =>
+                                    Alert.alert("Support Email", "Contact us at coinvault.app@gmail.com")
+                                );
                             }}
                         >
                             <MaterialCommunityIcons name="email" size={20} color="#fff" />
@@ -503,7 +512,9 @@ export default function ProfileScreen({ navigation }) {
                             style={[styles.modalOption, { backgroundColor: "#1e293b", borderWidth: 1, borderColor: "#334155" }]}
                             onPress={() => {
                                 setContactVisible(false);
-                                Linking.openURL("https://t.me/Coinvault_sbot");
+                                Linking.openURL("https://t.me/Coinvault_sbot").catch(() =>
+                                    Alert.alert("Telegram Support", "Open Telegram and search @Coinvault_sbot")
+                                );
                             }}
                         >
                             <MaterialCommunityIcons name="telegram" size={20} color="#fff" />

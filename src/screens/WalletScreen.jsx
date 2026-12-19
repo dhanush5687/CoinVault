@@ -76,6 +76,15 @@ export default function WalletScreen() {
   const [loading, setLoading] = useState(false);
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const isSubmittingRef = useRef(false);
+  const withdrawUnsubsRef = useRef([]);
+
+  const safeJsonParse = (raw, fallback) => {
+    try {
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
 
   const getINR = (c) => (c * COIN_RATE).toFixed(2);
   const getUSD = (c) => (c * COIN_RATE * USD_RATE).toFixed(2);
@@ -84,12 +93,20 @@ export default function WalletScreen() {
     fetchWalletData();
   }, []);
 
-  // Show App Open on Focus
+  // Show App Open on Focus and clean up live withdrawal listeners on blur
   useFocusEffect(
     useCallback(() => {
       showAppOpenAd();
       fetchWalletData();
       syncWithdrawStatus();
+      return () => {
+        withdrawUnsubsRef.current.forEach((unsub) => {
+          try {
+            if (typeof unsub === "function") unsub();
+          } catch {}
+        });
+        withdrawUnsubsRef.current = [];
+      };
     }, [])
   );
 
@@ -134,8 +151,8 @@ export default function WalletScreen() {
         }
       } else {
         const localProf = await AsyncStorage.getItem("USER_PROFILE");
-        if (localProf) {
-          const lp = JSON.parse(localProf);
+        const lp = safeJsonParse(localProf, null);
+        if (lp && typeof lp === "object") {
           if (lp.name) setName((prev) => prev || lp.name);
           if (lp.mobile) {
             userMobile = lp.mobile;
@@ -384,19 +401,27 @@ export default function WalletScreen() {
 
   // 🔥 Sync withdraw status + auto delete if admin removes
   const syncWithdrawStatus = async () => {
+    withdrawUnsubsRef.current.forEach((unsub) => {
+      try {
+        if (typeof unsub === "function") unsub();
+      } catch {}
+    });
+    withdrawUnsubsRef.current = [];
+
     const { getDatabase, ref: fbRef, onValue } = require("@react-native-firebase/database");
     const db = getDatabase();
     const local = await AsyncStorage.getItem("COIN_HISTORY");
     if (!local) return;
 
-    let list = JSON.parse(local);
+    let list = safeJsonParse(local, []);
+    if (!Array.isArray(list) || list.length === 0) return;
 
     list.forEach((item) => {
       // Listen for updates on any withdrawal category
-      if (item.id && (item.type === "Withdrawal" || item.type === "Withdraw")) {
+      if (item?.id && (item.type === "Withdrawal" || item.type === "Withdraw")) {
         const itemRef = fbRef(db, `/withdraw_requests/${item.id}`);
 
-        onValue(itemRef, async (snap) => {
+        const unsub = onValue(itemRef, async (snap) => {
           if (snap.exists()) {
             const data = snap.val();
             // Updatelist with new status if it changed
@@ -429,6 +454,9 @@ export default function WalletScreen() {
             }
           }
         });
+        if (typeof unsub === "function") {
+          withdrawUnsubsRef.current.push(unsub);
+        }
       }
     });
   };
