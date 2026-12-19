@@ -86,6 +86,8 @@ stallion/secret-keys/
 # hot-updater
 .hot-updater/output
 .env.hotupdater
+keys/
+*.pem
 
 # Built release binaries and generated JS bundles
 dist/

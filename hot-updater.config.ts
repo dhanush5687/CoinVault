@@ -12,6 +12,10 @@ export default defineConfig({
   build: bare({
     enableHermes: true,
   }),
+  signing: {
+    enabled: true,
+    privateKeyPath: process.env.HOT_UPDATER_PRIVATE_KEY_PATH || "./keys/private-key.pem",
+  },
   storage: supabaseStorage({
     supabaseUrl: process.env.HOT_UPDATER_SUPABASE_URL!,
     supabaseServiceRoleKey: process.env.HOT_UPDATER_SUPABASE_SERVICE_ROLE_KEY!,

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Deploys an Android production HotUpdater bundle (forwarding any CLI flags
- * such as `-m "..."`) and then syncs the signed fallback manifest to Firebase RTDB.
+ * Deploys an Android production HotUpdater signed bundle.
+ * Unsigned Firebase RTDB fallback publishing has been disabled (Finding 7).
  */
 import { spawnSync } from "node:child_process";
 
@@ -24,13 +24,4 @@ const deploy = spawnSync("npx", deployArgs, {
   env: process.env,
 });
 
-if (deploy.status !== 0) {
-  process.exit(deploy.status || 1);
-}
-
-const sync = spawnSync("node", ["scripts/sync_ota_manifest.mjs"], {
-  stdio: "inherit",
-  env: process.env,
-});
-
-process.exit(sync.status || 0);
+process.exit(deploy.status || 0);

@@ -1,12 +1,43 @@
 const HOT_UPDATER_SDK_VERSION = "0.35.12";
 
-const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+const ALLOWED_OTA_HOST = "uwpnfnwqluxhzlnewcgp.supabase.co";
 
 export const OTA_EDGE_BASE_URL =
-  "https://uwpnfnwqluxhzlnewcgp.supabase.co/functions/v1/update-server";
+  `https://${ALLOWED_OTA_HOST}/functions/v1/update-server`;
 
-export const OTA_FIREBASE_MANIFEST_BASE =
-  "https://facevaultapp-bb50e-default-rtdb.firebaseio.com/app_config/ota";
+export const isTrustedOtaBundleUrl = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === ALLOWED_OTA_HOST
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const validateOtaUpdatePayload = (edgeInfo) => {
+  if (!edgeInfo || typeof edgeInfo !== "object") return null;
+  if (edgeInfo.status === "UP_TO_DATE") return edgeInfo;
+  if (!edgeInfo.id) return null;
+
+  // Allow NIL_UUID forced rollback payload with null fileUrl
+  if (edgeInfo.fileUrl === null || edgeInfo.fileUrl === undefined) {
+    return edgeInfo;
+  }
+
+  if (!isTrustedOtaBundleUrl(edgeInfo.fileUrl)) {
+    return null;
+  }
+
+  if (!edgeInfo.fileHash || typeof edgeInfo.fileHash !== "string") {
+    return null;
+  }
+
+  return edgeInfo;
+};
 
 const fetchJsonWithTimeout = async (url, options = {}, timeoutMs = 4500) => {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -25,27 +56,9 @@ const fetchJsonWithTimeout = async (url, options = {}, timeoutMs = 4500) => {
   }
 };
 
-const isVersionMatch = (targetAppVersion, currentAppVersion) => {
-  if (!targetAppVersion || targetAppVersion === "*") return true;
-  if (targetAppVersion === currentAppVersion) return true;
-  if (targetAppVersion.endsWith(".x")) {
-    const prefix = targetAppVersion.slice(0, -1);
-    return String(currentAppVersion || "").startsWith(prefix);
-  }
-  return false;
-};
-
-const isBundleNewer = (candidateId, currentBundleId, minBundleId) => {
-  if (!candidateId || typeof candidateId !== "string") return false;
-  if (candidateId === currentBundleId) return false;
-  if (minBundleId && candidateId < minBundleId) return false;
-  if (!currentBundleId || currentBundleId === NIL_UUID) return true;
-  return candidateId > currentBundleId;
-};
-
 /**
- * Resolves OTA updates via the Supabase Edge Function first, then seamlessly
- * falls back to Firebase RTDB manifest if the Edge Function is unreachable or 404.
+ * Resolves OTA updates strictly via the trusted Supabase Edge Function
+ * with HTTPS origin and integrity-hash validation (Finding 7).
  */
 export function createResilientOtaResolver() {
   return {
@@ -63,43 +76,13 @@ export function createResilientOtaResolver() {
           headers: {
             "Content-Type": "application/json",
             ...(params.requestHeaders || {}),
-            "Hot-Updater-SDK-Version": HOT_UPDATER_SDK_VERSION || "0.35.12",
+            "Hot-Updater-SDK-Version": HOT_UPDATER_SDK_VERSION,
           },
         },
-        Math.min(timeoutMs, 3500)
+        Math.min(timeoutMs, 4500)
       );
 
-      if (edgeInfo && edgeInfo.id) {
-        return edgeInfo;
-      }
-
-      const channel = params.channel || "production";
-      const platform = params.platform || "android";
-      const fallbackUrl = `${OTA_FIREBASE_MANIFEST_BASE}/${platform}/${channel}.json`;
-      const manifest = await fetchJsonWithTimeout(
-        fallbackUrl,
-        { headers: { "Cache-Control": "no-cache" } },
-        timeoutMs
-      );
-
-      if (!manifest || manifest.enabled === false || !manifest.id || !manifest.fileUrl) {
-        return null;
-      }
-      if (!isVersionMatch(manifest.targetAppVersion, params.appVersion)) {
-        return null;
-      }
-      if (!isBundleNewer(manifest.id, params.bundleId, params.minBundleId)) {
-        return null;
-      }
-
-      return {
-        id: manifest.id,
-        status: "UPDATE",
-        shouldForceUpdate: manifest.shouldForceUpdate !== false,
-        message: manifest.message || null,
-        fileUrl: manifest.fileUrl,
-        fileHash: manifest.fileHash || null,
-      };
+      return validateOtaUpdatePayload(edgeInfo);
     },
   };
 }
