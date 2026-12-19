@@ -86,3 +86,11 @@ stallion/secret-keys/
 # hot-updater
 .hot-updater/output
 .env.hotupdater
+
+# Built release binaries and generated JS bundles
+dist/
+android/app/release/
+*.aab
+*.apk
+*.hbc
+android/app/src/main/assets/index.android.bundle*

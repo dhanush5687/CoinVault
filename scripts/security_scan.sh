@@ -10,14 +10,21 @@ echo "=========================================="
 
 FAILED=0
 
-# 1. Check for tracked .env or .jks in git
-echo "🔍 Checking for tracked secrets in git..."
-if git ls-files | grep -E '(^|/)\.env$|\.jks$' > /dev/null 2>&1; then
-  echo "❌ CRITICAL: Sensitive files (.env or *.jks) are tracked in git!"
-  git ls-files | grep -E '(^|/)\.env$|\.jks$'
+# 1. Check for tracked .env, .jks, or built release artifacts in git
+echo "🔍 Checking for tracked secrets and build artifacts in git..."
+if git ls-files | grep -E '(^|/)\.env$|\.jks$|\.aab$|\.apk$|^dist/' > /dev/null 2>&1; then
+  echo "❌ CRITICAL: Sensitive files (.env, *.jks) or built binaries (.aab, .apk, dist/) are tracked in git!"
+  git ls-files | grep -E '(^|/)\.env$|\.jks$|\.aab$|\.apk$|^dist/'
   FAILED=1
 else
-  echo "✅ No sensitive files (.env, *.jks) tracked in git index."
+  echo "✅ No sensitive files (.env, *.jks) or release binaries tracked in git index."
+fi
+
+if grep -rn '"123456"' android/app/build.gradle > /dev/null 2>&1; then
+  echo "❌ CRITICAL: Hardcoded fallback signing password found in android/app/build.gradle!"
+  FAILED=1
+else
+  echo "✅ No hardcoded signing fallback passwords in build.gradle."
 fi
 
 # 2. Check for service_role keys in source code or package.json

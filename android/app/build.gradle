@@ -131,10 +131,14 @@ android {
             keyPassword 'android'
         }
         release {
-            storeFile file('CoinVault.jks')
-            storePassword env.get("RELEASE_STORE_PASSWORD", "123456")
-            keyAlias env.get("RELEASE_KEY_ALIAS", "android")
-            keyPassword env.get("RELEASE_KEY_PASSWORD", "123456")
+            def releaseStoreFile = env.get("RELEASE_STORE_FILE") ?: System.getenv("RELEASE_STORE_FILE") ?: "CoinVault.jks"
+            def releaseStorePassword = env.get("RELEASE_STORE_PASSWORD") ?: System.getenv("RELEASE_STORE_PASSWORD")
+            def releaseKeyAlias = env.get("RELEASE_KEY_ALIAS") ?: System.getenv("RELEASE_KEY_ALIAS")
+            def releaseKeyPassword = env.get("RELEASE_KEY_PASSWORD") ?: System.getenv("RELEASE_KEY_PASSWORD")
+            storeFile file(releaseStoreFile)
+            storePassword releaseStorePassword
+            keyAlias releaseKeyAlias
+            keyPassword releaseKeyPassword
         }
     }
     buildTypes {
@@ -146,6 +150,20 @@ android {
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources true
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
+        }
+    }
+
+    gradle.taskGraph.whenReady { taskGraph ->
+        def isReleaseBuild = taskGraph.allTasks.any { task ->
+            task.name.toLowerCase().contains("release")
+        }
+        if (isReleaseBuild) {
+            def rel = android.signingConfigs.release
+            if (!rel.storeFile?.exists() || !rel.storePassword || !rel.keyAlias || !rel.keyPassword) {
+                throw new GradleException(
+                    "Release signing credentials missing: ensure keystore file and RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD are configured."
+                )
+            }
         }
     }
 }
