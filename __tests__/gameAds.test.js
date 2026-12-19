@@ -4,6 +4,7 @@ import useGameTapAd from '../src/hooks/useGameTapAd';
 import {
   markFullscreenAdStarted,
   markFullscreenAdClosed,
+  isFullscreenAdActive,
   isFullscreenAdRecentlyActive,
 } from '../src/ads/adLifecycle';
 
@@ -67,8 +68,52 @@ describe('useGameTapAd', () => {
 
   test('adLifecycle suppresses AppOpenAd during and immediately after fullscreen ads', () => {
     markFullscreenAdStarted();
+    expect(isFullscreenAdActive()).toBe(true);
     expect(isFullscreenAdRecentlyActive(15000)).toBe(true);
     markFullscreenAdClosed();
+    expect(isFullscreenAdActive()).toBe(false);
     expect(isFullscreenAdRecentlyActive(15000)).toBe(true);
+  });
+
+  test('does not fire onAdEnd prematurely while a long fullscreen ad is active', async () => {
+    jest.useFakeTimers();
+    let savedCb = null;
+    mockShowInterstitialAd.mockImplementationOnce((cb) => {
+      markFullscreenAdStarted();
+      savedCb = cb;
+    });
+
+    const onAdStart = jest.fn();
+    const onAdEnd = jest.fn();
+    let hookApi;
+    function Harness() {
+      hookApi = useGameTapAd({ onAdStart, onAdEnd });
+      return null;
+    }
+
+    await ReactTestRenderer.act(() => {
+      ReactTestRenderer.create(<Harness />);
+    });
+
+    await ReactTestRenderer.act(() => {
+      hookApi.recordGameTap();
+      hookApi.recordGameTap();
+    });
+
+    expect(onAdStart).toHaveBeenCalledTimes(1);
+    expect(onAdEnd).toHaveBeenCalledTimes(0);
+
+    await ReactTestRenderer.act(() => {
+      jest.advanceTimersByTime(20000);
+    });
+    expect(onAdEnd).toHaveBeenCalledTimes(0);
+
+    await ReactTestRenderer.act(() => {
+      markFullscreenAdClosed();
+      savedCb(true);
+    });
+    expect(onAdEnd).toHaveBeenCalledTimes(1);
+
+    jest.useRealTimers();
   });
 });

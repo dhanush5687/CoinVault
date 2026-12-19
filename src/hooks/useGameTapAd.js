@@ -9,6 +9,7 @@ import {
   preloadRewardedAds,
   showRewardedAd,
 } from "../ads/RewardedAdManager";
+import { isFullscreenAdActive } from "../ads/adLifecycle";
 
 /**
  * Shared game ad trigger hook:
@@ -55,7 +56,17 @@ export default function useGameTapAd({ onAdStart, onAdEnd } = {}) {
       preloadRewardedAds();
     };
 
-    unlockTimerRef.current = setTimeout(releaseLock, 8000);
+    const armFailSafe = () => {
+      unlockTimerRef.current = setTimeout(() => {
+        if (isFullscreenAdActive()) {
+          // A live Rewarded/Interstitial ad is open (often 15-30s); keep game paused until it closes
+          unlockTimerRef.current = setTimeout(releaseLock, 75000);
+          return;
+        }
+        releaseLock();
+      }, 14000);
+    };
+    armFailSafe();
 
     const onInterstitialDone = (didShow) => {
       if (didShow) {

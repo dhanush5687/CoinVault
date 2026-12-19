@@ -10,6 +10,8 @@ export const markFullscreenAdClosed = () => {
   lastFullscreenAdClosedAt = Date.now();
 };
 
+export const isFullscreenAdActive = () => fullscreenAdActive;
+
 export const isFullscreenAdRecentlyActive = (cooldownMs = 15000) => {
   if (fullscreenAdActive) return true;
   if (!lastFullscreenAdClosedAt) return false;

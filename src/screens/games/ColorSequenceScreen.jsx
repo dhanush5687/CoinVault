@@ -24,7 +24,6 @@ const buildSequence = (length) =>
 
 export default function ColorSequenceScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
-  const { recordGameTap } = useGameTapAd();
 
   const [round, setRound] = useState(1);
   const [lives, setLives] = useState(MAX_LIVES);
@@ -39,6 +38,12 @@ export default function ColorSequenceScreen({ navigation }) {
 
   const hasClaimedRef = useRef(false);
   const timersRef = useRef([]);
+  const adPausedRef = useRef(false);
+  const pendingReplayRef = useRef(false);
+  const sequenceRef = useRef(sequence);
+  sequenceRef.current = sequence;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
 
   const clearAllTimers = useCallback(() => {
     timersRef.current.forEach((id) => clearTimeout(id));
@@ -57,6 +62,14 @@ export default function ColorSequenceScreen({ navigation }) {
       setPhase("showing");
       setUserStep(0);
       setWrongPad(null);
+      setActivePad(null);
+
+      if (adPausedRef.current) {
+        pendingReplayRef.current = true;
+        setStatusText("Paused for ad — pattern will replay...");
+        return;
+      }
+
       setStatusText(`Watch carefully (${seq.length} steps)...`);
 
       seq.forEach((padId, idx) => {
@@ -73,6 +86,25 @@ export default function ColorSequenceScreen({ navigation }) {
     },
     [clearAllTimers, scheduleTimer]
   );
+
+  const { recordGameTap } = useGameTapAd({
+    onAdStart: () => {
+      adPausedRef.current = true;
+      clearAllTimers();
+      setActivePad(null);
+      setWrongPad(null);
+      if (phaseRef.current === "showing") {
+        pendingReplayRef.current = true;
+      }
+    },
+    onAdEnd: () => {
+      adPausedRef.current = false;
+      if (pendingReplayRef.current) {
+        pendingReplayRef.current = false;
+        playSequence(sequenceRef.current);
+      }
+    },
+  });
 
   useEffect(() => {
     preloadRewardedAds();
@@ -91,6 +123,7 @@ export default function ColorSequenceScreen({ navigation }) {
 
   const startFreshGame = () => {
     clearAllTimers();
+    pendingReplayRef.current = false;
     hasClaimedRef.current = false;
     setRewardStatus(null);
     setRound(1);

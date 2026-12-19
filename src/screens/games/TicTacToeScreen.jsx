@@ -53,7 +53,6 @@ const chooseCpuMove = (board) => {
 
 export default function TicTacToeScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
-  const { recordGameTap, showGameAdNow } = useGameTapAd();
   const [board, setBoard] = useState(Array(9).fill(null));
   const [isXTurn, setIsXTurn] = useState(true);
   const [vsCpu, setVsCpu] = useState(true);
@@ -61,12 +60,54 @@ export default function TicTacToeScreen({ navigation }) {
   const [totalWins, setTotalWins] = useState(0);
   const [rewardStatus, setRewardStatus] = useState(null);
   const hasClaimedRef = useRef(false);
+  const cpuTimerRef = useRef(null);
+  const winAdTimerRef = useRef(null);
+  const adPausedRef = useRef(false);
+  const pendingCpuBoardRef = useRef(null);
+  const recordOutcomeRef = useRef(null);
+
+  const scheduleCpuTurn = (boardSnapshot) => {
+    if (cpuTimerRef.current) clearTimeout(cpuTimerRef.current);
+    cpuTimerRef.current = setTimeout(() => {
+      cpuTimerRef.current = null;
+      const cpuIdx = chooseCpuMove(boardSnapshot);
+      if (cpuIdx !== -1) {
+        const afterCpu = [...boardSnapshot];
+        afterCpu[cpuIdx] = "O";
+        setBoard(afterCpu);
+        recordOutcomeRef.current?.(afterCpu);
+      }
+      setIsXTurn(true);
+    }, 280);
+  };
+
+  const { recordGameTap, showGameAdNow } = useGameTapAd({
+    onAdStart: () => {
+      adPausedRef.current = true;
+      if (cpuTimerRef.current) {
+        clearTimeout(cpuTimerRef.current);
+        cpuTimerRef.current = null;
+      }
+    },
+    onAdEnd: () => {
+      adPausedRef.current = false;
+      if (pendingCpuBoardRef.current) {
+        const nextBoard = pendingCpuBoardRef.current;
+        pendingCpuBoardRef.current = null;
+        scheduleCpuTurn(nextBoard);
+      }
+    },
+  });
 
   useEffect(() => {
     preloadRewardedAds();
     AsyncStorage.getItem("GAME_BEST_TTT").then((v) => {
       if (v !== null) setTotalWins(parseInt(v, 10) || 0);
     }).catch(() => {});
+    return () => {
+      if (cpuTimerRef.current) clearTimeout(cpuTimerRef.current);
+      if (winAdTimerRef.current) clearTimeout(winAdTimerRef.current);
+    };
   }, []);
 
   const winResult = findWinner(board);
@@ -89,20 +130,23 @@ export default function TicTacToeScreen({ navigation }) {
       } else {
         setScores((s) => ({ ...s, o: s.o + 1 }));
       }
-      setTimeout(() => {
+      if (winAdTimerRef.current) clearTimeout(winAdTimerRef.current);
+      winAdTimerRef.current = setTimeout(() => {
         showRewardedAd(() => {}, () => {}, () => {});
       }, 350);
       return true;
     }
     if (nextBoard.every(Boolean)) {
       setScores((s) => ({ ...s, draws: s.draws + 1 }));
-      setTimeout(() => {
+      if (winAdTimerRef.current) clearTimeout(winAdTimerRef.current);
+      winAdTimerRef.current = setTimeout(() => {
         showRewardedAd(() => {}, () => {}, () => {});
       }, 350);
       return true;
     }
     return false;
   };
+  recordOutcomeRef.current = recordOutcome;
 
   const handleCellPress = (idx) => {
     if (board[idx] || winResult || isDraw) return;
@@ -114,27 +158,35 @@ export default function TicTacToeScreen({ navigation }) {
     setBoard(next);
 
     const didFinish = recordOutcome(next);
-    recordGameTap({ skipAd: didFinish });
-    if (didFinish) return;
+    if (didFinish) {
+      recordGameTap({ skipAd: true });
+      return;
+    }
 
     if (vsCpu) {
       setIsXTurn(false);
-      setTimeout(() => {
-        const cpuIdx = chooseCpuMove(next);
-        if (cpuIdx !== -1) {
-          const afterCpu = [...next];
-          afterCpu[cpuIdx] = "O";
-          setBoard(afterCpu);
-          recordOutcome(afterCpu);
-        }
-        setIsXTurn(true);
-      }, 280);
+      pendingCpuBoardRef.current = next;
+      recordGameTap({ skipAd: false });
+      if (!adPausedRef.current) {
+        pendingCpuBoardRef.current = null;
+        scheduleCpuTurn(next);
+      }
     } else {
+      recordGameTap({ skipAd: false });
       setIsXTurn(!isXTurn);
     }
   };
 
   const resetRound = (playRefreshAd = false) => {
+    if (cpuTimerRef.current) {
+      clearTimeout(cpuTimerRef.current);
+      cpuTimerRef.current = null;
+    }
+    if (winAdTimerRef.current) {
+      clearTimeout(winAdTimerRef.current);
+      winAdTimerRef.current = null;
+    }
+    pendingCpuBoardRef.current = null;
     hasClaimedRef.current = false;
     setRewardStatus(null);
     setBoard(Array(9).fill(null));
