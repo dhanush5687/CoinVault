@@ -29,13 +29,14 @@ else
   echo "✅ No Supabase service_role keys found in source code."
 fi
 
-# 3. Check for admin authentication integrity
+# 3. Check for client-bundled admin secrets or hardcoded admin credentials
 echo "🔍 Verifying admin authentication configuration..."
-if grep -rnE "9963311654|8885551616|9550889000|885687" src/ > /dev/null 2>&1; then
-  echo "❌ CRITICAL: Hardcoded admin phone number or OTP found in src/!"
+if grep -rnE "9963311654|8885551616|9550889000|885687|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY" src/ > /dev/null 2>&1; then
+  echo "❌ CRITICAL: Admin credential, secret env import, or hardcoded OTP/phone found in src/!"
+  grep -rnE "9963311654|8885551616|9550889000|885687|ADMIN_OTP|ADMIN_PHONES|ADMIN_EMAILS|ADMIN_UID|CLIPDROP_API_KEY" src/
   FAILED=1
 else
-  echo "✅ Admin credentials loaded exclusively from .env (no hardcoded admin details in src/)."
+  echo "✅ No admin secrets, hardcoded OTPs, or private API keys bundled in src/."
 fi
 
 # 4. Check for open Firebase Realtime Database rules anywhere in database.rules.json

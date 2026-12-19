@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getDatabase, ref, get, set, onValue, remove } from "@react-native-firebase/database";
 import DeviceInfo from "react-native-device-info";
-import { isAdminPhone } from "../config/adminConfig";
+import { supabase } from "../config/supabase";
 
 export const ADMIN_SESSION_STORAGE_KEY = "ADMIN_ACTIVE_SESSION";
 const ADMIN_REMOTE_SESSION_PATH = "/app_config/adminSession";
@@ -15,7 +15,7 @@ export const getStoredAdminSession = async () => {
     const raw = await AsyncStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed?.sessionId || !isAdminPhone(parsed.phone)) return null;
+    if (!parsed?.sessionId || !parsed?.adminId) return null;
     return parsed;
   } catch {
     return null;
@@ -63,27 +63,37 @@ export const claimAdminSession = async ({ adminId, phone, email, name }) => {
  */
 export const checkAdminSessionValid = async () => {
   try {
-    const profileRaw = await AsyncStorage.getItem("USER_PROFILE");
-    const profile = profileRaw ? JSON.parse(profileRaw) : null;
+    const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    const authUser = sessionData?.session?.user || null;
+    let hasAdminRole = Boolean(
+      authUser && (authUser.app_metadata?.role === "admin" || authUser.app_metadata?.is_admin === true)
+    );
+
+    if (authUser?.id && !hasAdminRole) {
+      try {
+        const { data: prof } = await supabase
+          .from("profiles")
+          .select("is_admin")
+          .eq("id", authUser.id)
+          .maybeSingle();
+        hasAdminRole = prof?.is_admin === true;
+      } catch {}
+    }
+
     const stored = await getStoredAdminSession();
 
-    const phoneCandidate = stored?.phone || profile?.phone || profile?.mobile;
-    const hasAdminRole =
-      (profile?.role === "admin" || Boolean(stored?.sessionId)) &&
-      isAdminPhone(phoneCandidate);
-
-    if (!hasAdminRole) {
+    if (!hasAdminRole || !authUser?.id) {
       return { isAdmin: false, valid: false, displaced: false };
     }
 
-    // Backfill local session record if upgrading from an older admin login
+    // Backfill local session record if verified server admin lacks local session ID
     let localSession = stored;
-    if (!localSession) {
+    if (!localSession || localSession.adminId !== authUser.id) {
       localSession = await claimAdminSession({
-        adminId: profile?.id || "",
-        phone: phoneCandidate,
-        email: profile?.email || "",
-        name: profile?.name || profile?.display_name || "Admin",
+        adminId: authUser.id,
+        phone: authUser.phone || stored?.phone || "",
+        email: authUser.email || "",
+        name: authUser.user_metadata?.display_name || "Admin",
       });
     }
 

@@ -1,12 +1,10 @@
 import { supabase } from '../config/supabase';
-import { isAdminPhone } from '../config/adminConfig';
 import { SUPABASE_ANON_KEY } from '@env';
 import {
   bindDeviceToPhone,
   checkDevicePhoneLoginAllowed,
 } from '../security/devicePhoneGuard';
 import { flushScreenTime } from './screenTimeService';
-import { getStoredAdminSession } from './adminSessionService';
 import { unregisterUserPushToken } from './pushNotificationService';
 
 const normalizePhoneAccount = (rawPhone) => {
@@ -660,31 +658,33 @@ export const signOut = async () => {
 };
 
 /**
- * Server-side Admin Authorization Verification (F-03, F-12)
+ * Server-Verified Admin Authorization Check (Finding 2)
+ * Relies strictly on verified Supabase Auth JWT app_metadata or RLS-protected profiles.is_admin.
+ * Never trusts client-bundled .env credentials, AsyncStorage caches, or editable user_metadata.
  */
 export const isCurrentUserAdmin = async () => {
   try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      // Strictly allow admin only when the signed-in phone matches .env ADMIN_PHONES
-      return isAdminPhone(user.phone);
+    const { data: { user } } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+    let authUser = user;
+    if (!authUser) {
+      const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      authUser = sessionData?.session?.user || null;
+    }
+    if (!authUser?.id) {
+      return false;
     }
 
-    const adminSession = await getStoredAdminSession();
-    if (adminSession?.sessionId && isAdminPhone(adminSession.phone)) {
+    if (authUser.app_metadata?.role === "admin" || authUser.app_metadata?.is_admin === true) {
       return true;
     }
 
-    const AsyncStorage = require("@react-native-async-storage/async-storage").default;
-    const cached = await AsyncStorage.getItem("USER_PROFILE");
-    if (cached) {
-      const p = JSON.parse(cached);
-      if (p.role === "admin" && isAdminPhone(p.phone || p.mobile)) {
-        return true;
-      }
-    }
+    const { data: prof } = await supabase
+      .from("profiles")
+      .select("is_admin")
+      .eq("id", authUser.id)
+      .maybeSingle();
 
-    return false;
+    return prof?.is_admin === true;
   } catch (e) {
     console.log("Admin check error:", e);
     return false;

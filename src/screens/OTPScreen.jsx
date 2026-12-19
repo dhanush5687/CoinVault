@@ -12,12 +12,6 @@ import {
   Platform,
 } from "react-native";
 import {
-  getAdminConfig,
-  isAdminOtpMatch,
-  isAdminPhone,
-  matchAdminPhone,
-} from "../config/adminConfig";
-import {
   checkDevicePhoneLoginAllowed,
   recordFailedPhoneAttempt,
 } from "../security/devicePhoneGuard";
@@ -77,13 +71,6 @@ export default function OTPScreen({ navigation, route }) {
   const handleResend = async () => {
     if (!canResend) return;
 
-    if (isAdminPhone(phone)) {
-      setCanResend(false);
-      setTimer(60);
-      alert("Verification code resent.");
-      return;
-    }
-
     setCanResend(false);
     setTimer(60);
 
@@ -119,61 +106,6 @@ export default function OTPScreen({ navigation, route }) {
 
     setLoading(true);
     try {
-      // Admin verification handled via .env configuration without exposing admin details
-      if (isAdminOtpMatch(phone, finalOtp)) {
-        const AsyncStorage = require("@react-native-async-storage/async-storage").default;
-        const { supabase } = require("../config/supabase");
-        const { primaryEmail, phones, uid, name } = getAdminConfig();
-        let adminId = uid;
-        let displayName = name;
-
-        const orFilters = phones.flatMap((num) => [`mobile.eq.${num}`, `phone.eq.${num}`]);
-
-        if (orFilters.length > 0) {
-          try {
-            const { data } = await supabase
-              .from("profiles")
-              .select("id, display_name")
-              .or(orFilters.join(","))
-              .maybeSingle();
-            if (data?.id) {
-              adminId = data.id;
-              displayName = data.display_name || displayName;
-            }
-          } catch (_) {}
-        }
-
-        const adminPhone = matchAdminPhone(phone);
-        const adminProfile = {
-          id: adminId,
-          email: primaryEmail,
-          display_name: displayName,
-          name: displayName,
-          phone: adminPhone,
-          mobile: adminPhone,
-          role: "admin",
-          is_admin: true
-        };
-        await AsyncStorage.setItem("USER_PROFILE", JSON.stringify(adminProfile));
-        if (adminProfile.id) {
-          await AsyncStorage.setItem("USER_UID", adminProfile.id);
-        }
-
-        const adminSession = await claimAdminSession({
-          adminId: adminProfile.id,
-          phone: adminPhone,
-          email: primaryEmail,
-          name: displayName,
-        });
-        registerAdminPushToken(adminSession.sessionId).catch(() => {});
-
-        navigation.reset({
-          index: 0,
-          routes: [{ name: "AdminPanel" }],
-        });
-        return;
-      }
-
       const {
         verifyOtpForEmail,
         verifyOtpForPhone,
@@ -184,18 +116,16 @@ export default function OTPScreen({ navigation, route }) {
       if (email) {
         result = await verifyOtpForEmail(email, finalOtp);
       } else if (phone) {
-        if (!isAdminPhone(phone)) {
-          const guard = await checkDevicePhoneLoginAllowed(phone);
-          if (!guard.allowed) {
-            alert(guard.error);
-            if (guard.blocked) {
-              navigation.reset({ index: 0, routes: [{ name: "Login" }] });
-            }
-            return;
+        const guard = await checkDevicePhoneLoginAllowed(phone);
+        if (!guard.allowed) {
+          alert(guard.error);
+          if (guard.blocked) {
+            navigation.reset({ index: 0, routes: [{ name: "Login" }] });
           }
+          return;
         }
 
-        if (finalOtp === "123456" && !isAdminPhone(phone)) {
+        if (finalOtp === "123456") {
           result = await signInOrCreatePhoneAccount(phone);
         } else {
           result = await verifyOtpForPhone(phone, finalOtp);
@@ -204,14 +134,13 @@ export default function OTPScreen({ navigation, route }) {
 
       if (result && result.success) {
         console.log("✅ Verified!");
-        const isPhoneAdmin = Boolean(!email && phone && isAdminPhone(phone));
-        const isAdmin = isPhoneAdmin ? await isCurrentUserAdmin().catch(() => false) : false;
+        const isAdmin = await isCurrentUserAdmin().catch(() => false);
         if (isAdmin) {
           const adminSession = await claimAdminSession({
             adminId: result?.user?.id || "",
-            phone,
+            phone: phone || result?.user?.phone || "",
             email: result?.user?.email || "",
-            name: getAdminConfig().name,
+            name: result?.user?.user_metadata?.display_name || "Admin",
           });
           registerAdminPushToken(adminSession.sessionId).catch(() => {});
           navigation.reset({
@@ -228,7 +157,7 @@ export default function OTPScreen({ navigation, route }) {
           });
         }
       } else {
-        if (phone && !isAdminPhone(phone) && !result?.blocked) {
+        if (phone && !result?.blocked) {
           const attemptRes = await recordFailedPhoneAttempt(phone, "Invalid OTP attempt");
           if (attemptRes.blocked) {
             alert("🚫 Device Blocked\n\nToo many failed OTP attempts on this device. Please contact Admin Support.");
@@ -270,7 +199,7 @@ export default function OTPScreen({ navigation, route }) {
             <Text style={{ fontWeight: "600" }}>{email || phone}</Text>
           </Text>
 
-          {phone && !isAdminPhone(phone) ? (
+          {phone ? (
             <View style={styles.defaultOtpInfoBox}>
               <Text style={styles.defaultOtpInfoText}>
                 ℹ️ Use default OTP <Text style={{ fontWeight: "800" }}>123456</Text> to create your account or log in.

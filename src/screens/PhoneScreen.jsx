@@ -11,7 +11,6 @@ import {
     Platform,
     StatusBar,
 } from "react-native";
-import { isAdminPhone } from "../config/adminConfig";
 import { checkDevicePhoneLoginAllowed } from "../security/devicePhoneGuard";
 
 const { height } = Dimensions.get("window");
@@ -39,12 +38,6 @@ export default function PhoneScreen({ navigation }) {
 
         setLoading(true);
         try {
-            // Bypass SMS gateway and device lock for configured admin number from .env
-            if (isAdminPhone(phone)) {
-                navigation.navigate("OTP", { phone });
-                return;
-            }
-
             // Enforce single-phone-per-device & block repeated multi-number login tries
             const guard = await checkDevicePhoneLoginAllowed(phone);
             if (!guard.allowed) {
