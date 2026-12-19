@@ -561,7 +561,7 @@ export default function QuizScreen({ navigation, route }) {
                 currentBal = parseFloat(data?.wallet_balance || 0);
             }
 
-            // 🛡️ Atomic Points Adjustment (F-05)
+            // 🛡️ Atomic Points Adjustment via Server RPC (Finding 6)
             const categoryLabel = currentCategory?.shortTitle || "Quiz";
             let newBal = currentBal;
             let txAlreadyLogged = false;
@@ -571,14 +571,24 @@ export default function QuizScreen({ navigation, route }) {
                     pointsChange,
                     `Quiz Correct (+${pointsChange} Coins) • ${categoryLabel}`
                 );
-                newBal = rewardRes.success ? Math.max(currentBal + pointsChange, parseFloat(rewardRes.newBalance) || (currentBal + pointsChange)) : Math.max(0, currentBal + pointsChange);
-                txAlreadyLogged = Boolean(rewardRes.txLogged);
-                if (!rewardRes.success || (parseFloat(rewardRes.newBalance) || 0) !== newBal) {
-                    await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
+                if (!rewardRes.success) {
+                    console.warn("Quiz server reward note:", rewardRes.error);
+                    return;
                 }
-            } else {
-                newBal = Math.max(0, currentBal + pointsChange);
-                await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
+                newBal = parseFloat(rewardRes.newBalance) || (currentBal + pointsChange);
+                txAlreadyLogged = Boolean(rewardRes.txLogged);
+            } else if (pointsChange < 0) {
+                const { atomicQuizPenalty } = require("../services/supabaseService");
+                const penaltyRes = await atomicQuizPenalty(
+                    Math.abs(pointsChange),
+                    `Quiz Wrong Answer (-${Math.abs(pointsChange)} Coins) • ${categoryLabel}`
+                );
+                if (!penaltyRes.success) {
+                    console.warn("Quiz server penalty note:", penaltyRes.error);
+                    return;
+                }
+                newBal = parseFloat(penaltyRes.newBalance) ?? Math.max(0, currentBal + pointsChange);
+                txAlreadyLogged = Boolean(penaltyRes.txLogged);
             }
 
             // 2. Firebase sync with atomic transaction

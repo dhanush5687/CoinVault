@@ -215,18 +215,14 @@ export const rewardCompletedGame = async ({ gameId, gameTitle }) => {
 
     const reasonText = `Game Complete: ${gameTitle} (+${reward} Coins)`;
     const rewardRes = await atomicRewardCoins(reward, reasonText);
-    const expectedBalance = baseBalance + reward;
-    const newBalance = rewardRes.success
-      ? Math.max(expectedBalance, parseFloat(rewardRes.newBalance) || expectedBalance)
-      : expectedBalance;
-
-    if (!rewardRes.success || (parseFloat(rewardRes.newBalance) || 0) !== newBalance) {
-      await supabase
-        .from("profiles")
-        .update({ wallet_balance: newBalance })
-        .eq("id", user.id)
-        .catch(() => {});
+    if (!rewardRes.success) {
+      return {
+        rewarded: false,
+        reason: "rpc_failed",
+        message: rewardRes.error || "Unable to verify game reward right now.",
+      };
     }
+    const newBalance = parseFloat(rewardRes.newBalance) || (baseBalance + reward);
 
     try {
       await database().ref(`/wallets/${user.id}`).update({

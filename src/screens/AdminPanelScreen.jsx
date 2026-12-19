@@ -1029,26 +1029,16 @@ export default function AdminPanelScreen({ navigation }) {
                     lastUpdated: Date.now(),
                 });
 
-                // 2. Update Supabase (only if ID is a valid UUID)
+                // 2. Update Supabase via verified Admin RPC (no direct client wallet_balance updates)
                 const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(currentEditItem.id);
                 if (isUUID) {
-                    const { error: supErr } = await supabase
-                        .from("profiles")
-                        .update({ wallet_balance: newCoins })
-                        .eq("id", currentEditItem.id);
-
-                    if (supErr) {
-                        console.error("Supabase Coin Sync Error:", supErr.message);
-                    }
-
-                    if (delta !== 0) {
-                        await supabase.from("wallet_transactions").insert([{
-                            user_id: currentEditItem.id,
-                            transaction_type: delta > 0 ? "Admin Added" : "Admin Adjusted",
-                            amount: delta,
-                            balance_after: newCoins,
-                            description: delta > 0 ? `Admin added +${delta} coins` : `Admin adjusted ${delta} coins`,
-                        }]).catch(() => {});
+                    const { atomicAdminAdjustCoins } = require("../services/supabaseService");
+                    const reasonText = delta > 0
+                        ? `Admin added +${delta} coins`
+                        : (delta < 0 ? `Admin adjusted ${delta} coins` : "Admin coin verification");
+                    const supRes = await atomicAdminAdjustCoins(currentEditItem.id, newCoins, reasonText);
+                    if (!supRes.success) {
+                        console.error("Supabase Coin Sync Error:", supRes.error);
                     }
                 } else {
                     console.log("Skipping Supabase Sync: Not a valid UUID");
@@ -1140,10 +1130,15 @@ export default function AdminPanelScreen({ navigation }) {
                     lastUpdated: Date.now()
                 });
 
-                // 3. Sync to Supabase
+                // 3. Sync Refund via verified Admin RPC
                 const isUUIDUser = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId);
                 if (isUUIDUser) {
-                    await supabase.from("profiles").update({ wallet_balance: newBalance }).eq("id", targetUserId);
+                    const { atomicAdminAdjustCoins } = require("../services/supabaseService");
+                    await atomicAdminAdjustCoins(
+                        targetUserId,
+                        newBalance,
+                        `Withdrawal Refund: ${reasonDetail}`
+                    );
 
                     await supabase.from("wallet_transactions")
                         .update({

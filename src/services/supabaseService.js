@@ -56,7 +56,6 @@ export const signUpWithEmail = async (email, password, name) => {
             id: data.user.id,
             display_name: name || (email ? email.split('@')[0] : 'User'),
             email: email,
-            wallet_balance: 0,
             updated_at: new Date().toISOString()
           }, { onConflict: 'id' });
       } catch (profErr) {
@@ -541,111 +540,105 @@ export const isCurrentUserAdmin = async () => {
 };
 
 /**
- * Atomic Server-Side Coin Reward (F-05)
- * Prevents client balance tampering by executing atomic increments and caps max reward
+ * Atomic Server-Side Coin Reward (Finding 6)
+ * Executes strictly via server-side Supabase RPC (no client wallet_balance updates allowed).
  */
 export const atomicRewardCoins = async (amount, reason) => {
   try {
-    const safeAmount = Math.min(Math.max(1, parseInt(amount) || 1), 500);
-    // 1. Try Supabase Atomic RPC
+    const safeAmount = Math.min(Math.max(1, parseInt(amount, 10) || 1), 100);
     const { data: rpcData, error: rpcErr } = await supabase.rpc('reward_user_coins', {
       p_amount: safeAmount,
-      p_reason: reason || 'Reward'
+      p_reason: String(reason || 'Reward').slice(0, 140),
     });
 
-    if (!rpcErr && rpcData?.success) {
-      return { success: true, newBalance: rpcData.new_balance, txLogged: true };
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Server reward verification failed.');
     }
 
-    // Fallback: Fetch fresh balance and increment safely
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) throw new Error("User not signed in");
-
-    const { data: prof } = await supabase
-      .from('profiles')
-      .select('wallet_balance')
-      .eq('id', user.id)
-      .single();
-
-    const currentBal = parseInt(prof?.wallet_balance || 0);
-    const newBal = currentBal + safeAmount;
-
-    await supabase
-      .from('profiles')
-      .update({ wallet_balance: newBal })
-      .eq('id', user.id);
-
-    return { success: true, newBalance: newBal, txLogged: false };
+    return { success: true, newBalance: rpcData.new_balance, txLogged: true };
   } catch (e) {
-    console.log("atomicRewardCoins error:", e);
-    return { success: false, error: e.message };
+    console.log("atomicRewardCoins error:", e?.message || e);
+    return { success: false, error: e?.message || 'Reward failed' };
   }
 };
 
 /**
- * Atomic Server-Side Withdrawal (F-06)
- * Prevents double-spending by verifying balance at the database row-lock level
+ * Atomic Server-Side Quiz Penalty (Finding 6)
+ * Deducts wrong-answer penalty strictly via server-side RPC (capped at 10 coins).
+ */
+export const atomicQuizPenalty = async (amount, reason) => {
+  try {
+    const safePenalty = Math.min(Math.max(1, parseInt(amount, 10) || 1), 10);
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('apply_quiz_penalty', {
+      p_amount: safePenalty,
+      p_reason: String(reason || 'Quiz Penalty').slice(0, 140),
+    });
+
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Server penalty deduction failed.');
+    }
+
+    return { success: true, newBalance: rpcData.new_balance, txLogged: true };
+  } catch (e) {
+    console.log("atomicQuizPenalty error:", e?.message || e);
+    return { success: false, error: e?.message || 'Penalty sync failed' };
+  }
+};
+
+/**
+ * Atomic Server-Side Withdrawal (Finding 6)
+ * Executes strictly via row-locked server-side Supabase RPC (no client balance fallback).
  */
 export const atomicProcessWithdrawal = async (amount, description, metadata) => {
   try {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw new Error("User not signed in");
 
-    // 1. Try Supabase Atomic RPC
+    const parsedAmount = parseInt(amount, 10);
+    if (!parsedAmount || parsedAmount < 500) {
+      throw new Error("Minimum withdrawal is 500 coins.");
+    }
+
     const { data: rpcData, error: rpcErr } = await supabase.rpc('process_withdrawal', {
-      p_amount: parseInt(amount),
-      p_description: description,
-      p_metadata: metadata
+      p_amount: parsedAmount,
+      p_description: String(description || 'Withdrawal').slice(0, 200),
+      p_metadata: metadata || {},
     });
 
-    if (!rpcErr && rpcData?.success) {
-      return {
-        success: true,
-        transactionId: rpcData.transaction_id,
-        newBalance: rpcData.new_balance
-      };
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Withdrawal verification failed.');
     }
 
-    // Fallback: Verify current balance directly before deducting
-    const { data: prof, error: profErr } = await supabase
-      .from('profiles')
-      .select('wallet_balance')
-      .eq('id', user.id)
-      .single();
-
-    if (profErr || !prof) throw new Error("Could not fetch profile balance");
-    const currentBal = parseInt(prof.wallet_balance || 0);
-    if (currentBal < amount) {
-      throw new Error(`Insufficient balance: Available ${currentBal} coins.`);
-    }
-
-    const newBal = currentBal - amount;
-    const { error: updErr } = await supabase
-      .from('profiles')
-      .update({ wallet_balance: newBal })
-      .eq('id', user.id);
-
-    if (updErr) throw updErr;
-
-    // Create Transaction record
-    const { data: trans, error: tErr } = await supabase
-      .from('wallet_transactions')
-      .insert([{
-        user_id: user.id,
-        transaction_type: 'Withdrawal',
-        amount: -amount,
-        balance_after: newBal,
-        description: description,
-        metadata: metadata
-      }])
-      .select()
-      .single();
-
-    if (tErr) throw tErr;
-
-    return { success: true, transactionId: trans.id, newBalance: newBal };
+    return {
+      success: true,
+      transactionId: rpcData.transaction_id,
+      newBalance: rpcData.new_balance,
+    };
   } catch (e) {
-    console.log("atomicProcessWithdrawal error:", e);
-    return { success: false, error: e.message };
+    console.log("atomicProcessWithdrawal error:", e?.message || e);
+    return { success: false, error: e?.message || 'Withdrawal failed' };
+  }
+};
+
+/**
+ * Admin Server-Side Balance Adjustment (Finding 6)
+ * Executes only when caller holds server-verified Admin privilege inside Supabase.
+ */
+export const atomicAdminAdjustCoins = async (targetUserId, newBalance, reason = 'Admin Coin Adjustment') => {
+  try {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('admin_adjust_user_balance', {
+      p_target_user_id: targetUserId,
+      p_new_balance: Math.max(0, parseInt(newBalance, 10) || 0),
+      p_reason: String(reason || 'Admin Adjustment').slice(0, 140),
+    });
+
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Admin balance adjustment rejected by server.');
+    }
+
+    return { success: true, newBalance: rpcData.new_balance };
+  } catch (e) {
+    console.log("atomicAdminAdjustCoins error:", e?.message || e);
+    return { success: false, error: e?.message || 'Admin adjustment failed' };
   }
 };
