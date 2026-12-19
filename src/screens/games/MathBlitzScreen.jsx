@@ -7,6 +7,7 @@ import AdmobBannerCard from "../../components/AdmobBannerCard";
 import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
 import { rewardCompletedGame } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
+import useGameTapAd from "../../hooks/useGameTapAd";
 
 const createQuestion = () => {
   const ops = ["+", "-", "×"];
@@ -31,6 +32,7 @@ const createQuestion = () => {
 
 export default function MathBlitzScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
+  const { recordGameTap } = useGameTapAd();
   const [question, setQuestion] = useState(createQuestion);
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
@@ -101,6 +103,7 @@ export default function MathBlitzScreen({ navigation }) {
       setStreak(0);
     }
     setQuestion(createQuestion());
+    recordGameTap();
   };
 
   return (

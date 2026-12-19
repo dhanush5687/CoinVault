@@ -7,6 +7,7 @@ import AdmobBannerCard from "../../components/AdmobBannerCard";
 import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
 import { rewardCompletedGame } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
+import useGameTapAd from "../../hooks/useGameTapAd";
 
 const PADS = [
   { id: 0, label: "CYAN", icon: "⚡", color: "#38bdf8", dimBg: "rgba(56,189,248,0.16)" },
@@ -23,6 +24,7 @@ const buildSequence = (length) =>
 
 export default function ColorSequenceScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
+  const { recordGameTap } = useGameTapAd();
 
   const [round, setRound] = useState(1);
   const [lives, setLives] = useState(MAX_LIVES);
@@ -109,6 +111,9 @@ export default function ColorSequenceScreen({ navigation }) {
       const nextStep = userStep + 1;
       setUserStep(nextStep);
 
+      const isFinalWin = nextStep === sequence.length && round >= TOTAL_ROUNDS;
+      recordGameTap({ skipAd: isFinalWin });
+
       if (nextStep === sequence.length) {
         if (round > bestRound) {
           setBestRound(round);
@@ -145,6 +150,8 @@ export default function ColorSequenceScreen({ navigation }) {
     const nextLives = lives - 1;
     setLives(nextLives);
     scheduleTimer(() => setWrongPad(null), 350);
+
+    recordGameTap({ skipAd: nextLives <= 0 });
 
     if (nextLives <= 0) {
       setPhase("lost");

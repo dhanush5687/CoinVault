@@ -7,11 +7,13 @@ import AdmobBannerCard from "../../components/AdmobBannerCard";
 import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
 import { rewardCompletedGame } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
+import useGameTapAd from "../../hooks/useGameTapAd";
 
 const GRID_COUNT = 9;
 
 export default function ReactionGameScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
+  const { recordGameTap } = useGameTapAd();
   const [activeIdx, setActiveIdx] = useState(4);
   const [isBonus, setIsBonus] = useState(false);
   const [score, setScore] = useState(0);
@@ -75,6 +77,7 @@ export default function ReactionGameScreen({ navigation }) {
       scoreRef.current = nextScore;
       setScore(nextScore);
     }
+    recordGameTap();
   };
 
   const restart = () => {

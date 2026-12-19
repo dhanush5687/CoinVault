@@ -7,6 +7,7 @@ import AdmobBannerCard from "../../components/AdmobBannerCard";
 import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
 import { rewardCompletedGame } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
+import useGameTapAd from "../../hooks/useGameTapAd";
 
 const WIN_LINES = [
   [0, 1, 2],
@@ -52,6 +53,7 @@ const chooseCpuMove = (board) => {
 
 export default function TicTacToeScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
+  const { recordGameTap, showGameAdNow } = useGameTapAd();
   const [board, setBoard] = useState(Array(9).fill(null));
   const [isXTurn, setIsXTurn] = useState(true);
   const [vsCpu, setVsCpu] = useState(true);
@@ -111,7 +113,9 @@ export default function TicTacToeScreen({ navigation }) {
     next[idx] = mark;
     setBoard(next);
 
-    if (recordOutcome(next)) return;
+    const didFinish = recordOutcome(next);
+    recordGameTap({ skipAd: didFinish });
+    if (didFinish) return;
 
     if (vsCpu) {
       setIsXTurn(false);
@@ -130,12 +134,15 @@ export default function TicTacToeScreen({ navigation }) {
     }
   };
 
-  const resetRound = () => {
+  const resetRound = (playRefreshAd = false) => {
     hasClaimedRef.current = false;
     setRewardStatus(null);
     setBoard(Array(9).fill(null));
     setIsXTurn(true);
     preloadRewardedAds();
+    if (playRefreshAd) {
+      showGameAdNow();
+    }
   };
 
   return (
@@ -145,7 +152,7 @@ export default function TicTacToeScreen({ navigation }) {
           <MaterialCommunityIcons name="arrow-left" size={24} color="#38bdf8" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Tic-Tac-Toe</Text>
-        <TouchableOpacity onPress={resetRound} style={styles.resetIconBtn}>
+        <TouchableOpacity onPress={() => resetRound(true)} style={styles.resetIconBtn}>
           <MaterialCommunityIcons name="refresh" size={22} color="#38bdf8" />
         </TouchableOpacity>
       </View>
@@ -156,7 +163,7 @@ export default function TicTacToeScreen({ navigation }) {
             style={[styles.modeBtn, vsCpu && styles.modeBtnActive]}
             onPress={() => {
               setVsCpu(true);
-              resetRound();
+              resetRound(false);
             }}
           >
             <Text style={[styles.modeText, vsCpu && styles.modeTextActive]}>vs Smart CPU</Text>
@@ -165,7 +172,7 @@ export default function TicTacToeScreen({ navigation }) {
             style={[styles.modeBtn, !vsCpu && styles.modeBtnActive]}
             onPress={() => {
               setVsCpu(false);
-              resetRound();
+              resetRound(false);
             }}
           >
             <Text style={[styles.modeText, !vsCpu && styles.modeTextActive]}>2 Players</Text>
@@ -225,7 +232,7 @@ export default function TicTacToeScreen({ navigation }) {
         {(winResult || isDraw) && (
           <View style={styles.roundDoneBox}>
             {rewardStatus ? <Text style={styles.rewardSub}>{rewardStatus}</Text> : null}
-            <TouchableOpacity style={styles.rematchBtn} onPress={resetRound}>
+            <TouchableOpacity style={styles.rematchBtn} onPress={() => resetRound(true)}>
               <Text style={styles.rematchText}>Play Next Round</Text>
             </TouchableOpacity>
           </View>

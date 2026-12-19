@@ -7,6 +7,7 @@ import AdmobBannerCard from "../../components/AdmobBannerCard";
 import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
 import { rewardCompletedGame } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
+import useGameTapAd from "../../hooks/useGameTapAd";
 
 const SYMBOLS = ["🚀", "💎", "🔥", "⚡", "🎯", "🎲", "🌟", "👑"];
 
@@ -25,6 +26,7 @@ const buildShuffledDeck = () => {
 
 export default function MemoryGameScreen({ navigation }) {
   const handleBackPress = useGameBackAd(navigation);
+  const { recordGameTap } = useGameTapAd();
   const [cards, setCards] = useState(buildShuffledDeck);
   const [flipped, setFlipped] = useState([]);
   const [moves, setMoves] = useState(0);
@@ -59,6 +61,7 @@ export default function MemoryGameScreen({ navigation }) {
     const nextFlipped = [...flipped, idx];
     setFlipped(nextFlipped);
 
+    let willComplete = false;
     if (nextFlipped.length === 2) {
       const nextMoves = moves + 1;
       setMoves(nextMoves);
@@ -72,6 +75,7 @@ export default function MemoryGameScreen({ navigation }) {
         setFlipped([]);
 
         if (updated.every((c) => c.matched)) {
+          willComplete = true;
           if (bestMoves === null || nextMoves < bestMoves) {
             setBestMoves(nextMoves);
             AsyncStorage.setItem("GAME_BEST_MEMORY", String(nextMoves)).catch(() => {});
@@ -94,6 +98,8 @@ export default function MemoryGameScreen({ navigation }) {
         }, 650);
       }
     }
+
+    recordGameTap({ skipAd: willComplete });
   };
 
   return (
