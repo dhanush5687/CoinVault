@@ -12,6 +12,7 @@ const {
   validateOtaUpdatePayload,
 } = require('../src/services/otaResolver');
 const supabaseService = require('../src/services/supabaseService');
+const { isValidQuizApiUrl } = require('../src/services/quizService');
 
 describe('Phase 2 Security Invariants', () => {
   test('adminConfig never ships or accepts client-side admin secrets/OTPs', () => {
@@ -66,5 +67,13 @@ describe('Phase 2 Security Invariants', () => {
   test('database.rules.json contains zero unauthenticated read or write true permissions', () => {
     const raw = fs.readFileSync(path.resolve(__dirname, '../database.rules.json'), 'utf8');
     expect(raw).not.toMatch(/"\.(read|write)"\s*:\s*true/);
+  });
+
+  test('quizService validates HTTPS URLs and blocks HTTP/loopback/private hosts', () => {
+    expect(isValidQuizApiUrl('http://opentdb.com/api.php?amount=10')).toBe(false);
+    expect(isValidQuizApiUrl('https://localhost/quiz')).toBe(false);
+    expect(isValidQuizApiUrl('https://127.0.0.1/quiz')).toBe(false);
+    expect(isValidQuizApiUrl('https://192.168.1.5/quiz')).toBe(false);
+    expect(isValidQuizApiUrl('https://opentdb.com/api.php?amount=10')).toBe(true);
   });
 });

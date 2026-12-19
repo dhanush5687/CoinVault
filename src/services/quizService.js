@@ -20,11 +20,41 @@ export function decodeHtmlEntities(str) {
 }
 
 /**
+ * Validates that a remote quiz API URL uses HTTPS and targets a public domain
+ * (blocking cleartext HTTP, localhost, and private/link-local IPs).
+ */
+export function isValidQuizApiUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    try {
+        const parsed = new URL(rawUrl.trim());
+        if (parsed.protocol !== "https:") return false;
+        const host = parsed.hostname.toLowerCase();
+        if (
+            !host ||
+            host === "localhost" ||
+            host.endsWith(".local") ||
+            host.startsWith("127.") ||
+            host.startsWith("10.") ||
+            host.startsWith("192.168.") ||
+            host.startsWith("169.254.") ||
+            /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+            host === "0.0.0.0" ||
+            host === "::1"
+        ) {
+            return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Fetch and parse questions from any external quiz API
  * Supports Open Trivia DB ({ results: [...] }) and generic JSON formats
  */
 export async function fetchQuestionsFromApi(apiUrl) {
-    if (!apiUrl || typeof apiUrl !== "string" || !apiUrl.trim()) {
+    if (!isValidQuizApiUrl(apiUrl)) {
         return null;
     }
 
