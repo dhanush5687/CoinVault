@@ -4,41 +4,39 @@
     ".write": false,
 
     "users": {
-      ".read": true,
-      ".indexOn": ["email", "mobile"],
+      ".read": "auth != null && auth.token.admin === true",
+      ".indexOn": ["email", "mobile", "phone"],
       "$userId": {
-        ".read": true,
-        ".write": true,
-        ".validate": "newData.hasChildren(['name', 'email']) || newData.hasChildren(['walletBalance']) || newData.hasChildren(['deviceInfo']) || newData.hasChildren(['lastActive']) || newData.hasChildren(['lastLogin']) || newData.hasChildren(['uid']) || newData.hasChildren(['upi']) || newData.hasChildren(['mobile'])"
+        ".read": "auth != null && (auth.uid === $userId || auth.token.admin === true)",
+        ".write": "auth != null && (auth.token.admin === true || (auth.uid === $userId && (!newData.child('deleted').exists() || newData.child('deleted').val() === data.child('deleted').val()) && (!newData.child('isBlocked').exists() || newData.child('isBlocked').val() === data.child('isBlocked').val()) && (!newData.child('phoneLoginBlocked').exists() || newData.child('phoneLoginBlocked').val() === data.child('phoneLoginBlocked').val())))"
       }
     },
 
     "wallets": {
-      ".read": true,
+      ".read": "auth != null && auth.token.admin === true",
       "$userId": {
-        ".read": true,
-        ".write": true,
-        ".validate": "newData.hasChildren(['balance']) && newData.child('balance').isNumber() && newData.child('balance').val() >= 0"
+        ".read": "auth != null && (auth.uid === $userId || auth.token.admin === true)",
+        ".write": false
       }
     },
 
     "withdraw_requests": {
-      ".read": true,
-      ".write": true,
-      ".indexOn": ["userId", "status", "date"],
+      ".read": "auth != null && auth.token.admin === true",
+      ".indexOn": ["userId", "status", "date", "timestamp"],
       "$requestId": {
-        ".validate": "newData.hasChildren(['userId', 'coins', 'rupees']) || newData.hasChildren(['status']) || newData.hasChildren(['utrId']) || newData.hasChildren(['rejectReason'])"
+        ".read": "auth != null && (auth.token.admin === true || data.child('userId').val() === auth.uid)",
+        ".write": false
       }
     },
 
     "chats": {
-      ".read": true,
+      ".read": "auth != null && auth.token.admin === true",
       "$userId": {
-        ".read": true,
-        ".write": true,
+        ".read": "auth != null && (auth.uid === $userId || auth.token.admin === true)",
+        ".write": "auth != null && (auth.uid === $userId || auth.token.admin === true)",
         "messages": {
           "$msgId": {
-            ".validate": "newData.hasChildren(['text', 'sender', 'timestamp'])"
+            ".validate": "newData.hasChildren(['text', 'sender', 'timestamp']) && newData.child('text').isString() && newData.child('text').val().length <= 2000 && (newData.child('sender').val() === 'user' || (auth.token.admin === true && newData.child('sender').val() === 'admin'))"
           }
         },
         "metadata": {
@@ -48,8 +46,8 @@
     },
 
     "marqueeMessages": {
-      ".read": true,
-      ".write": true,
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.admin === true",
       "$lang": {
         "$messageId": {
           ".validate": "newData.hasChildren(['text', 'active'])"
@@ -58,19 +56,37 @@
     },
 
     "marqueeConfig": {
-      ".read": true,
-      ".write": true
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.admin === true"
     },
 
     "quizConfig": {
-      ".read": true,
-      ".write": true,
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.admin === true",
       ".validate": "newData.hasChildren(['rewardPoints', 'penaltyPoints']) && newData.child('rewardPoints').isNumber() && newData.child('penaltyPoints').isNumber()"
     },
 
     "app_config": {
-      ".read": true,
-      ".write": true
+      "version": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.token.admin === true"
+      },
+      "games": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.token.admin === true"
+      },
+      "adminSession": {
+        ".read": false,
+        ".write": false
+      },
+      "pushTokens": {
+        ".read": false,
+        ".write": false
+      },
+      "ota": {
+        ".read": false,
+        ".write": false
+      }
     }
   }
 }

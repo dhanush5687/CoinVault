@@ -38,13 +38,14 @@ else
   echo "✅ Admin credentials loaded exclusively from .env (no hardcoded admin details in src/)."
 fi
 
-# 4. Check for open root Firebase Realtime Database rules
+# 4. Check for open Firebase Realtime Database rules anywhere in database.rules.json
 echo "🔍 Verifying database.rules.json integrity..."
-if grep -E '^[[:space:]]{2,4}"\.write":[[:space:]]*true' database.rules.json > /dev/null 2>&1; then
-  echo "❌ CRITICAL: Root of database.rules.json contains open write permissions!"
+if grep -rnE '"\.(read|write)"[[:space:]]*:[[:space:]]*true' database.rules.json > /dev/null 2>&1; then
+  echo "❌ CRITICAL: database.rules.json contains unauthenticated .read or .write = true!"
+  grep -rnE '"\.(read|write)"[[:space:]]*:[[:space:]]*true' database.rules.json
   FAILED=1
 else
-  echo "✅ Firebase Realtime Database root rules properly locked with schema validation."
+  echo "✅ Firebase Realtime Database rules contain zero unauthenticated read/write permissions."
 fi
 
 # 5. Check for insecure plaintext HTTP endpoints
