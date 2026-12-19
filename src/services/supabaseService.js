@@ -150,7 +150,6 @@ export const signInWithEmail = async (email, password) => {
  */
 export const sendOtpToEmail = async (email) => {
   try {
-    console.log("📨 Requesting OTP for:", email);
     const { error } = await supabase.auth.signInWithOtp({
       email: email,
       options: {
@@ -158,10 +157,8 @@ export const sendOtpToEmail = async (email) => {
       }
     });
     if (error) {
-       console.log("❌ Supabase OTP Error:", error.message);
        throw error;
     }
-    console.log("✅ OTP Request Success (Check Email)");
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };
@@ -173,7 +170,6 @@ export const sendOtpToEmail = async (email) => {
  */
 export const sendOtpToPhone = async (phone) => {
   try {
-    console.log("📨 Requesting Phone OTP for:", phone);
     const { error } = await supabase.auth.signInWithOtp({
       phone: phone,
       options: {
@@ -181,10 +177,8 @@ export const sendOtpToPhone = async (phone) => {
       }
     });
     if (error) {
-       console.log("❌ Supabase Phone OTP Error:", error.message);
        throw error;
     }
-    console.log("✅ Phone OTP Request Success");
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };

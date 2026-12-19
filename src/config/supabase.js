@@ -6,22 +6,21 @@ import EncryptedStorage from "react-native-encrypted-storage";
 import { createClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@env";
 
-// 🛡️ Hardware-Backed Encrypted Session Storage Adapter (F-14)
+// 🛡️ Hardware-Backed Encrypted Session Storage Adapter (Finding 12)
+// Never falls back to unencrypted AsyncStorage for auth tokens.
 const SecureAuthStorage = {
   getItem: async (key) => {
     try {
-      const val = await EncryptedStorage.getItem(key);
-      if (val !== null && val !== undefined) return val;
-      return await AsyncStorage.getItem(key);
+      return await EncryptedStorage.getItem(key);
     } catch {
-      return await AsyncStorage.getItem(key);
+      return null;
     }
   },
   setItem: async (key, value) => {
     try {
       await EncryptedStorage.setItem(key, value);
     } catch {
-      await AsyncStorage.setItem(key, value);
+      // Do not downgrade JWT storage to plaintext AsyncStorage
     }
   },
   removeItem: async (key) => {

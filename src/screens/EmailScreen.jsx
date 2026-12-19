@@ -40,11 +40,9 @@ export default function EmailScreen({ navigation }) {
       const result = await sendOtpToEmail(email);
 
       if (result.success) {
-        console.log("OTP Sent Successfully to:", email);
         alert("Verification Code Sent! \n\nPlease check your inbox (and Spam folder).");
         navigation.navigate("OTP", { email });
       } else {
-        console.log("OTP Send Failure:", result.error);
         alert("Error: " + result.error);
       }
     } catch (error) {

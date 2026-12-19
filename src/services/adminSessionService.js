@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import EncryptedStorage from "react-native-encrypted-storage";
 import { getDatabase, ref, get, set, onValue, remove } from "@react-native-firebase/database";
 import DeviceInfo from "react-native-device-info";
 import { supabase } from "../config/supabase";
@@ -12,7 +13,7 @@ const generateSessionId = () =>
 
 export const getStoredAdminSession = async () => {
   try {
-    const raw = await AsyncStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+    const raw = await EncryptedStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed?.sessionId || !parsed?.adminId) return null;
@@ -41,7 +42,7 @@ export const claimAdminSession = async ({ adminId, phone, email, name }) => {
     loggedInAt: Date.now(),
   };
 
-  await AsyncStorage.setItem(
+  await EncryptedStorage.setItem(
     ADMIN_SESSION_STORAGE_KEY,
     JSON.stringify(sessionRecord)
   );
@@ -153,6 +154,7 @@ export const subscribeAdminSessionDisplacement = (onDisplaced) => {
  */
 export const clearAdminSession = async ({ clearRemote = true } = {}) => {
   const stored = await getStoredAdminSession();
+  await EncryptedStorage.removeItem(ADMIN_SESSION_STORAGE_KEY).catch(() => {});
   await AsyncStorage.multiRemove([
     ADMIN_SESSION_STORAGE_KEY,
     "USER_PROFILE",

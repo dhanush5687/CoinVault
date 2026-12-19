@@ -50,7 +50,6 @@ export default function SignupScreen({ navigation }) {
             }
 
             if (result.success) {
-                console.log("✅ Auth Success:", result.user?.email);
                 navigation.reset({
                     index: 0,
                     routes: [{ name: "MainTabs" }],

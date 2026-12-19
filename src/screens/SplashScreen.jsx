@@ -76,7 +76,6 @@ export default function SplashScreen({ navigation }) {
                     }
                     navigation.replace("Login");
                 } else {
-                    console.log("✅ Auto Login:", session.user.email);
                     navigation.replace("MainTabs");
                 }
             } catch (e) {
