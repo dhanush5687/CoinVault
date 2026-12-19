@@ -30,82 +30,38 @@ export default function MemoryGameScreen({ navigation }) {
   const [flipped, setFlipped] = useState([]);
   const [moves, setMoves] = useState(0);
   const [bestMoves, setBestMoves] = useState(null);
-  const [locked, setLocked] = useState(false);
   const [rewardStatus, setRewardStatus] = useState(null);
   const hasClaimedRef = useRef(false);
-  const mismatchTimerRef = useRef(null);
-  const adDelayTimerRef = useRef(null);
-  const flippedRef = useRef(flipped);
-  flippedRef.current = flipped;
-
-  const clearPendingTimers = useCallback(() => {
-    if (mismatchTimerRef.current) {
-      clearTimeout(mismatchTimerRef.current);
-      mismatchTimerRef.current = null;
-    }
-    if (adDelayTimerRef.current) {
-      clearTimeout(adDelayTimerRef.current);
-      adDelayTimerRef.current = null;
-    }
-  }, []);
-
-  const scheduleMismatchReset = useCallback((delayMs = 650) => {
-    if (mismatchTimerRef.current) clearTimeout(mismatchTimerRef.current);
-    setLocked(true);
-    mismatchTimerRef.current = setTimeout(() => {
-      setFlipped([]);
-      setLocked(false);
-      mismatchTimerRef.current = null;
-    }, delayMs);
-  }, []);
-
-  const { recordGameTap } = useGameTapAd({
-    onAdStart: () => {
-      // Keep flipped cards visible so the player doesn't lose sight of their move behind the ad
-      if (mismatchTimerRef.current) {
-        clearTimeout(mismatchTimerRef.current);
-        mismatchTimerRef.current = null;
-      }
-    },
-    onAdEnd: () => {
-      if (flippedRef.current.length >= 2) {
-        scheduleMismatchReset(700);
-      } else {
-        setLocked(false);
-      }
-    },
-  });
+  const { recordGameTap } = useGameTapAd();
 
   useEffect(() => {
     preloadRewardedAds();
     AsyncStorage.getItem("GAME_BEST_MEMORY").then((val) => {
       if (val !== null) setBestMoves(parseInt(val, 10));
     }).catch(() => {});
-    return () => clearPendingTimers();
-  }, [clearPendingTimers]);
+  }, []);
 
   const resetGame = useCallback(() => {
-    clearPendingTimers();
     hasClaimedRef.current = false;
     setRewardStatus(null);
     setCards(buildShuffledDeck());
     setFlipped([]);
     setMoves(0);
-    setLocked(false);
     preloadRewardedAds();
-  }, [clearPendingTimers]);
+  }, []);
 
   const matchedCount = cards.filter((c) => c.matched).length;
   const isComplete = matchedCount === cards.length;
 
   const handleCardPress = (idx) => {
-    if (locked || isComplete || flipped.includes(idx) || cards[idx].matched) return;
+    if (isComplete || cards[idx].matched) return;
+    if (flipped.length < 2 && flipped.includes(idx)) return;
 
-    const nextFlipped = [...flipped, idx];
+    // Wait for the 3rd tap before closing two mismatched face-up cards
+    const nextFlipped = flipped.length >= 2 ? [idx] : [...flipped, idx];
     setFlipped(nextFlipped);
 
     let willComplete = false;
-    let didMismatch = false;
     if (nextFlipped.length === 2) {
       const nextMoves = moves + 1;
       setMoves(nextMoves);
@@ -134,21 +90,10 @@ export default function MemoryGameScreen({ navigation }) {
             showRewardedAd(() => {}, () => {}, () => {});
           }, 450);
         }
-      } else {
-        didMismatch = true;
-        scheduleMismatchReset(650);
       }
     }
 
-    if (didMismatch) {
-      if (adDelayTimerRef.current) clearTimeout(adDelayTimerRef.current);
-      adDelayTimerRef.current = setTimeout(() => {
-        adDelayTimerRef.current = null;
-        recordGameTap({ skipAd: false });
-      }, 380);
-    } else {
-      recordGameTap({ skipAd: willComplete });
-    }
+    recordGameTap({ skipAd: willComplete });
   };
 
   return (
