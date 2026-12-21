@@ -1,0 +1,263 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  AppState,
+  BackHandler,
+  Modal,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import {
+  checkAdBlockerStatus,
+  openDeviceNetworkSettings,
+  subscribeToAdBlockerStatus,
+} from "../services/adBlockerDetectionService";
+import { preloadRewardedAds } from "../ads/RewardedAdManager";
+import { loadInterstitialAd } from "../ads/InterstitialAdManager";
+import { loadAppOpenAd } from "../ads/AppOpenManager";
+
+export default function AdBlockerModal() {
+  const [status, setStatus] = useState({ blocked: false, reasons: [] });
+  const [checking, setChecking] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState("");
+  const wasBlockedRef = useRef(false);
+
+  const applyStatus = useCallback((next) => {
+    if (!next) return;
+    const isNowBlocked = Boolean(next.blocked);
+    if (wasBlockedRef.current && !isNowBlocked) {
+      setRetryFeedback("");
+      loadInterstitialAd();
+      preloadRewardedAds();
+      loadAppOpenAd();
+    }
+    wasBlockedRef.current = isNowBlocked;
+    setStatus(next);
+  }, []);
+
+  const runCheck = useCallback(
+    async ({ forceProbe = false } = {}) => {
+      try {
+        const res = await checkAdBlockerStatus({ forceProbe });
+        applyStatus(res);
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [applyStatus]
+  );
+
+  useEffect(() => {
+    runCheck({ forceProbe: true });
+
+    const unsubStatus = subscribeToAdBlockerStatus((next) => {
+      applyStatus(next);
+    });
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        runCheck({ forceProbe: wasBlockedRef.current });
+      }
+    });
+
+    const intervalId = setInterval(() => {
+      if (AppState.currentState === "active") {
+        runCheck({ forceProbe: false });
+      }
+    }, 15000);
+
+    return () => {
+      unsubStatus();
+      appStateSub.remove();
+      clearInterval(intervalId);
+    };
+  }, [applyStatus, runCheck]);
+
+  useEffect(() => {
+    if (!status.blocked) return undefined;
+    const backSub = BackHandler.addEventListener("hardwareBackPress", () => true);
+    return () => backSub.remove();
+  }, [status.blocked]);
+
+  const handleRecheck = async () => {
+    if (checking) return;
+    setChecking(true);
+    setRetryFeedback("");
+    try {
+      const res = await runCheck({ forceProbe: true });
+      if (res?.blocked) {
+        setRetryFeedback(
+          "Still detected. Please turn off your VPN or Private DNS ad blocker and tap again."
+        );
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  if (!status.blocked) return null;
+
+  return (
+    <Modal
+      visible={status.blocked}
+      animationType="fade"
+      transparent={false}
+      statusBarTranslucent
+      onRequestClose={() => {}}
+    >
+      <View style={styles.container}>
+        <View style={styles.content}>
+          <View style={styles.iconWrap}>
+            <MaterialCommunityIcons
+              name="shield-alert-outline"
+              size={64}
+              color="#18c964"
+            />
+          </View>
+
+          <Text style={styles.title}>Ad Blocker Detected</Text>
+
+          <Text style={styles.description}>
+            You are using a DNS ad blocker or VPN that blocks ads. To continue
+            using this app, please disable it to support us.
+          </Text>
+
+          {Array.isArray(status.reasons) && status.reasons.length > 0 ? (
+            <View style={styles.reasonBadge}>
+              <Text style={styles.reasonText}>
+                Detected: {status.reasons.join(" • ")}
+              </Text>
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            style={[styles.primaryButton, checking && styles.primaryButtonDisabled]}
+            activeOpacity={0.85}
+            disabled={checking}
+            onPress={handleRecheck}
+          >
+            {checking ? (
+              <View style={styles.checkingRow}>
+                <ActivityIndicator size="small" color="#05160c" style={styles.spinner} />
+                <Text style={styles.primaryButtonText}>Checking...</Text>
+              </View>
+            ) : (
+              <Text style={styles.primaryButtonText}>I have disabled it</Text>
+            )}
+          </TouchableOpacity>
+
+          {retryFeedback ? (
+            <Text style={styles.retryFeedback}>{retryFeedback}</Text>
+          ) : null}
+
+          <TouchableOpacity
+            style={styles.settingsLink}
+            activeOpacity={0.75}
+            onPress={() => openDeviceNetworkSettings()}
+          >
+            <Text style={styles.settingsLinkText}>Open DNS / VPN Settings</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#070c09",
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 28,
+  },
+  content: {
+    width: "100%",
+    maxWidth: 360,
+    alignItems: "center",
+  },
+  iconWrap: {
+    marginBottom: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  title: {
+    color: "#ffffff",
+    fontSize: 24,
+    fontWeight: "800",
+    textAlign: "center",
+    marginBottom: 14,
+    letterSpacing: 0.2,
+  },
+  description: {
+    color: "#9ca3af",
+    fontSize: 15,
+    lineHeight: 22,
+    textAlign: "center",
+    marginBottom: 20,
+  },
+  reasonBadge: {
+    backgroundColor: "rgba(24, 201, 100, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(24, 201, 100, 0.28)",
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    marginBottom: 22,
+  },
+  reasonText: {
+    color: "#86efac",
+    fontSize: 12,
+    fontWeight: "600",
+    textAlign: "center",
+  },
+  primaryButton: {
+    width: "100%",
+    backgroundColor: "#18c964",
+    borderRadius: 999,
+    paddingVertical: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#18c964",
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  primaryButtonDisabled: {
+    opacity: 0.75,
+  },
+  checkingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  spinner: {
+    marginRight: 8,
+  },
+  primaryButtonText: {
+    color: "#04150a",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  retryFeedback: {
+    color: "#fca5a5",
+    fontSize: 13,
+    textAlign: "center",
+    marginTop: 14,
+    lineHeight: 19,
+  },
+  settingsLink: {
+    marginTop: 18,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  settingsLinkText: {
+    color: "#6ee7b7",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+});

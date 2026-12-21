@@ -4,6 +4,7 @@ import {
 } from "react-native-google-mobile-ads";
 import { ADMOB_INTERSTITIAL_ID } from "@env";
 import { markFullscreenAdStarted, markFullscreenAdClosed } from "./adLifecycle";
+import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 
 // Real production Live Ad Unit ID
 const LIVE_INTERSTITIAL_ID = ADMOB_INTERSTITIAL_ID || "ca-app-pub-2490251867268823/2427667725";
@@ -62,6 +63,7 @@ export const loadInterstitialAd = () => {
             isLoaded = false;
             isLoading = false;
             console.log("❌ AdMob: Live Interstitial Error:", err.message);
+            reportAdHostNetworkError(err?.message || err);
 
             if (pendingShowOnLoaded) {
                 pendingShowOnLoaded = false;

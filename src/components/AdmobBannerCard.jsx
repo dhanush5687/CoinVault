@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { View, Text, StyleSheet } from "react-native";
 import { BannerAd, BannerAdSize } from "react-native-google-mobile-ads";
 import { ADMOB_BANNER_ID } from "@env";
+import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 
 export default function AdmobBannerCard({
   style,
@@ -35,6 +36,7 @@ export default function AdmobBannerCard({
           }}
           onAdFailedToLoad={(error) => {
             console.log("❌ AdMob: Banner Load Error:", error.message);
+            reportAdHostNetworkError(error?.message || error);
           }}
         />
       </View>

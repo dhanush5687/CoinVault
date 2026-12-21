@@ -101,6 +101,7 @@ import ColorSequenceScreen from "./src/screens/games/ColorSequenceScreen";
 
 // Components
 import ForceUpdateModal from "./src/components/ForceUpdateModal";
+import AdBlockerModal from "./src/components/AdBlockerModal";
 import OnAirUpdateScreen from "./src/components/OnAirUpdateScreen";
 import { createResilientOtaResolver } from "./src/services/otaResolver";
 import { setActiveScreenName, startScreenTimeTracking } from "./src/services/screenTimeService";
@@ -270,6 +271,7 @@ function App() {
                 </NavigationContainer>
                 <InAppNotificationBanner navigationRef={navigationRef} />
                 <ForceUpdateModal />
+                <AdBlockerModal />
             </SafeAreaProvider>
         </ErrorBoundary>
     );

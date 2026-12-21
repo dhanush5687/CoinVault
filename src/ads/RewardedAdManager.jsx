@@ -5,6 +5,7 @@ import {
 } from "react-native-google-mobile-ads";
 import { ADMOB_REWARDED_ID } from "@env";
 import { markFullscreenAdStarted, markFullscreenAdClosed } from "./adLifecycle";
+import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 
 // Real production Live Rewarded Ad Unit ID
 const LIVE_REWARDED_ID = ADMOB_REWARDED_ID || "ca-app-pub-2490251867268823/3936964593";
@@ -72,6 +73,7 @@ export const preloadRewardedAds = () => {
       lastErrorTime = Date.now();
       consecutiveErrors += 1;
       console.log("❌ AdMob: Rewarded Load Error:", err.message);
+      reportAdHostNetworkError(err?.message || err);
 
       // If user was waiting, trigger onNoAds after error
       if (pendingShowRequest) {

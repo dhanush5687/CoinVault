@@ -1,0 +1,151 @@
+import React from 'react';
+import { NativeModules, Platform } from 'react-native';
+import ReactTestRenderer from 'react-test-renderer';
+import AdBlockerModal from '../src/components/AdBlockerModal';
+import {
+  checkAdBlockerStatus,
+  isAdHostBlockError,
+} from '../src/services/adBlockerDetectionService';
+
+describe('adBlockerDetectionService & AdBlockerModal', () => {
+  const originalFetch = global.fetch;
+  const originalPlatformOs = Platform.OS;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    Platform.OS = 'android';
+    NativeModules.NetworkSecurityModule = {
+      checkStatus: jest.fn(async () => ({
+        hasInternet: true,
+        vpnActive: false,
+        privateDnsActive: false,
+        privateDnsServer: '',
+        adblockDnsMatch: false,
+        adHostsBlocked: false,
+      })),
+      openNetworkSettings: jest.fn(async () => true),
+    };
+    global.fetch = jest.fn(async () => ({ ok: true, status: 204 }));
+  });
+
+  afterEach(() => {
+    delete NativeModules.NetworkSecurityModule;
+    global.fetch = originalFetch;
+    Platform.OS = originalPlatformOs;
+  });
+
+  test('detects active VPN and blocks access', async () => {
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: true,
+      privateDnsActive: false,
+      privateDnsServer: '',
+      adblockDnsMatch: false,
+      adHostsBlocked: false,
+    });
+
+    const status = await checkAdBlockerStatus();
+    expect(status.blocked).toBe(true);
+    expect(status.vpnActive).toBe(true);
+    expect(status.reasons).toContain('VPN active');
+  });
+
+  test('detects ad-blocking Private DNS while allowing standard DNS like dns.google', async () => {
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: false,
+      privateDnsActive: true,
+      privateDnsServer: 'dns.adguard.com',
+      adblockDnsMatch: true,
+      adHostsBlocked: true,
+    });
+
+    const blockedStatus = await checkAdBlockerStatus();
+    expect(blockedStatus.blocked).toBe(true);
+    expect(blockedStatus.reasons.some((r) => r.includes('dns.adguard.com'))).toBe(true);
+
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: false,
+      privateDnsActive: true,
+      privateDnsServer: 'dns.google',
+      adblockDnsMatch: false,
+      adHostsBlocked: false,
+    });
+
+    const allowedStatus = await checkAdBlockerStatus();
+    expect(allowedStatus.blocked).toBe(false);
+  });
+
+  test('fallback probe detects ad-host blocking only when device is online', async () => {
+    delete NativeModules.NetworkSecurityModule;
+
+    // Online control succeeds, doubleclick ad probe fails -> blocked
+    global.fetch.mockImplementation(async (url) => {
+      if (url.includes('clients3.google.com')) return { ok: true, status: 204 };
+      throw new TypeError('Network request failed');
+    });
+
+    const blockedStatus = await checkAdBlockerStatus({ forceProbe: true });
+    expect(blockedStatus.blocked).toBe(true);
+    expect(blockedStatus.isOffline).toBe(false);
+
+    // Offline (control probe also fails) -> do not accuse user of ad blocker
+    global.fetch.mockImplementation(async () => {
+      throw new TypeError('Network request failed');
+    });
+
+    const offlineStatus = await checkAdBlockerStatus({ forceProbe: true });
+    expect(offlineStatus.blocked).toBe(false);
+    expect(offlineStatus.isOffline).toBe(true);
+  });
+
+  test('isAdHostBlockError matches DNS errors but ignores HTTP 403 no-fill', () => {
+    expect(
+      isAdHostBlockError(
+        '[googleMobileAds/internal-error] Unable to resolve host "googleads.g.doubleclick.net": No address associated with hostname'
+      )
+    ).toBe(true);
+    expect(
+      isAdHostBlockError('[googleMobileAds/no-fill] Received error HTTP response code: 403')
+    ).toBe(false);
+  });
+
+  test('AdBlockerModal shows screen when VPN/DNS blocked and dismisses once disabled', async () => {
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: true,
+      privateDnsActive: true,
+      privateDnsServer: 'dns.adguard.com',
+      adblockDnsMatch: true,
+      adHostsBlocked: true,
+    });
+
+    let renderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<AdBlockerModal />);
+    });
+
+    const textNodes = renderer.root.findAllByType(require('react-native').Text);
+    const renderedText = textNodes.map((n) => n.props.children).flat().join(' ');
+    expect(renderedText).toContain('Ad Blocker Detected');
+    expect(renderedText).toContain('I have disabled it');
+
+    // User disables VPN & DNS and taps "I have disabled it"
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: false,
+      privateDnsActive: false,
+      privateDnsServer: '',
+      adblockDnsMatch: false,
+      adHostsBlocked: false,
+    });
+
+    const buttons = renderer.root.findAllByType(require('react-native').TouchableOpacity);
+    await ReactTestRenderer.act(async () => {
+      await buttons[0].props.onPress();
+    });
+
+    expect(renderer.toJSON()).toBeNull();
+  });
+});

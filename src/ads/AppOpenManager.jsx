@@ -4,6 +4,7 @@ import {
 } from "react-native-google-mobile-ads";
 import { ADMOB_APP_OPEN_ID } from "@env";
 import { isFullscreenAdRecentlyActive } from "./adLifecycle";
+import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 
 const LIVE_APP_OPEN_ID = ADMOB_APP_OPEN_ID || "ca-app-pub-2490251867268823/2498586385";
 
@@ -51,6 +52,7 @@ export const loadAppOpenAd = () => {
       appOpenAd = null;
       lastErrorTime = Date.now();
       console.log("❌ AdMob: Live AppOpen Error:", err.message);
+      reportAdHostNetworkError(err?.message || err);
 
       // Backoff retry: wait 30 seconds before next attempt on 403 or no-fill
       setTimeout(() => {
