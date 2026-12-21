@@ -154,11 +154,12 @@ export default function WatchScreen({ navigation }) {
 
             // Keep Supabase profile synced if RPC failed or Firebase held a higher balance
             if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBalance) {
-                await supabase
-                    .from("profiles")
-                    .update({ wallet_balance: newBalance })
-                    .eq("id", user.id)
-                    .catch(() => {});
+                try {
+                    await supabase
+                        .from("profiles")
+                        .update({ wallet_balance: newBalance })
+                        .eq("id", user.id);
+                } catch {}
             }
 
             // Sync read-only mirror to Firebase (for Wallet & Admin Panel display)

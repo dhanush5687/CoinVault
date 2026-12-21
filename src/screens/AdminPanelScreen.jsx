@@ -1040,13 +1040,15 @@ export default function AdminPanelScreen({ navigation }) {
                     if (!supRes.success) {
                         console.error("Supabase Coin Sync Error:", supRes.error);
                     } else if (!supRes.txLogged && delta !== 0) {
-                        await supabase.from("wallet_transactions").insert([{
-                            user_id: currentEditItem.id,
-                            transaction_type: delta > 0 ? "Admin Added" : "Admin Adjusted",
-                            amount: delta,
-                            balance_after: newCoins,
-                            description: delta > 0 ? `Admin added +${delta} coins` : `Admin adjusted ${delta} coins`,
-                        }]).catch(() => {});
+                        try {
+                            await supabase.from("wallet_transactions").insert([{
+                                user_id: currentEditItem.id,
+                                transaction_type: delta > 0 ? "Admin Added" : "Admin Adjusted",
+                                amount: delta,
+                                balance_after: newCoins,
+                                description: delta > 0 ? `Admin added +${delta} coins` : `Admin adjusted ${delta} coins`,
+                            }]);
+                        } catch {}
                     }
                 } else {
                     console.log("Skipping Supabase Sync: Not a valid UUID");
@@ -1148,13 +1150,15 @@ export default function AdminPanelScreen({ navigation }) {
                         `Withdrawal Refund: ${reasonDetail}`
                     );
                     if (refundRes.success && !refundRes.txLogged) {
-                        await supabase.from("wallet_transactions").insert([{
-                            user_id: targetUserId,
-                            transaction_type: "Withdrawal Refund",
-                            amount: refundAmount,
-                            balance_after: newBalance,
-                            description: `Withdrawal Refund: ${reasonDetail}`,
-                        }]).catch(() => {});
+                        try {
+                            await supabase.from("wallet_transactions").insert([{
+                                user_id: targetUserId,
+                                transaction_type: "Withdrawal Refund",
+                                amount: refundAmount,
+                                balance_after: newBalance,
+                                description: `Withdrawal Refund: ${reasonDetail}`,
+                            }]);
+                        } catch {}
                     }
 
                     await supabase.from("wallet_transactions")
@@ -1275,8 +1279,12 @@ export default function AdminPanelScreen({ navigation }) {
                                     await database().ref(`/wallets/${dup.id}`).remove().catch(() => {});
                                 }
                                 if (isUuidKey(dup.id) && dup.id !== dup.duplicateOf) {
-                                    await supabase.from("profiles").delete().eq("id", dup.id).catch(() => {});
-                                    await supabase.from("admin_user_data").delete().eq("user_id", dup.id).catch(() => {});
+                                    try {
+                                        await supabase.from("profiles").delete().eq("id", dup.id);
+                                    } catch {}
+                                    try {
+                                        await supabase.from("admin_user_data").delete().eq("user_id", dup.id);
+                                    } catch {}
                                 }
                                 deletedIds.add(dup.id);
                                 deleted += 1;

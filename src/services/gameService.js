@@ -222,11 +222,17 @@ export const rewardCompletedGame = async ({ gameId, gameTitle }) => {
       : expectedBalance;
 
     if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBalance) {
-      await supabase
-        .from("profiles")
-        .update({ wallet_balance: newBalance })
-        .eq("id", user.id)
-        .catch(() => {});
+      try {
+        const { error: profUpdErr } = await supabase
+          .from("profiles")
+          .update({ wallet_balance: newBalance })
+          .eq("id", user.id);
+        if (profUpdErr) {
+          console.warn("Game profile sync note:", profUpdErr.message || profUpdErr);
+        }
+      } catch (profErr) {
+        console.warn("Game profile sync note:", profErr?.message || profErr);
+      }
     }
 
     try {
@@ -239,16 +245,22 @@ export const rewardCompletedGame = async ({ gameId, gameTitle }) => {
     }
 
     if (!rewardRes.txLogged) {
-      await supabase
-        .from("wallet_transactions")
-        .insert([{
-          user_id: user.id,
-          transaction_type: `Game Reward (+${reward})`,
-          amount: reward,
-          balance_after: newBalance,
-          description: reasonText,
-        }])
-        .catch(() => {});
+      try {
+        const { error: txErr } = await supabase
+          .from("wallet_transactions")
+          .insert([{
+            user_id: user.id,
+            transaction_type: `Game Reward (+${reward})`,
+            amount: reward,
+            balance_after: newBalance,
+            description: reasonText,
+          }]);
+        if (txErr) {
+          console.warn("Game tx insert note:", txErr.message || txErr);
+        }
+      } catch (txCatchErr) {
+        console.warn("Game tx insert note:", txCatchErr?.message || txCatchErr);
+      }
     }
 
     const nextCount = todayCount + 1;

@@ -583,7 +583,9 @@ export default function QuizScreen({ navigation, route }) {
                     : Math.max(0, currentBal + pointsChange);
                 txAlreadyLogged = Boolean(rewardRes.txLogged);
                 if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBal) {
-                    await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id).catch(() => {});
+                    try {
+                        await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
+                    } catch {}
                 }
             } else if (pointsChange < 0) {
                 const { atomicQuizPenalty } = require("../services/supabaseService");
@@ -597,7 +599,9 @@ export default function QuizScreen({ navigation, route }) {
                     : Math.max(0, currentBal + pointsChange);
                 txAlreadyLogged = Boolean(penaltyRes.txLogged);
                 if (!penaltyRes.success || (Number.isFinite(parsedPenaltyBal) ? parsedPenaltyBal : -1) !== newBal) {
-                    await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id).catch(() => {});
+                    try {
+                        await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
+                    } catch {}
                 }
             }
 

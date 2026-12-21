@@ -713,17 +713,18 @@ export const atomicRewardCoins = async (amount, reason) => {
       const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
       const uid = sessData?.session?.user?.id;
       if (uid) {
-        await supabase
-          .from('profiles')
-          .upsert(
-            {
-              id: uid,
-              email: sessData.session.user.email || undefined,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'id', ignoreDuplicates: true }
-          )
-          .catch(() => {});
+        try {
+          await supabase
+            .from('profiles')
+            .upsert(
+              {
+                id: uid,
+                email: sessData.session.user.email || undefined,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'id', ignoreDuplicates: true }
+            );
+        } catch {}
         const retryProf = await supabase.rpc('reward_user_coins', {
           p_amount: safeAmount,
           p_reason: cleanReason,

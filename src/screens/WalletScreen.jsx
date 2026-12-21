@@ -49,7 +49,16 @@ const classifyCoinSource = (typeRaw, descRaw, amountNum) => {
   if (t.includes("admin") || t.includes("manual") || d.includes("admin") || d.includes("edit")) {
     return { key: "admin", icon: "👑", label: "Admin Added", color: "#facc15" };
   }
-  if (t.includes("game") || d.includes("game complete") || d.includes("completed ")) {
+  if (
+    t.includes("game") ||
+    d.includes("game complete") ||
+    d.includes("completed ") ||
+    d.includes("neon pattern") ||
+    d.includes("memory match") ||
+    d.includes("tic-tac-toe") ||
+    d.includes("math blitz") ||
+    d.includes("reflex tap")
+  ) {
     return { key: "game", icon: "🎮", label: "Play Games Reward", color: "#ec4899" };
   }
   if (t.includes("daily") || d.includes("daily") || d.includes("spin") || d.includes("bonus")) {
@@ -112,7 +121,10 @@ export default function WalletScreen() {
 
   const fetchWalletData = async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      const user =
+        sessionData?.session?.user ||
+        (await supabase.auth.getUser().catch(() => ({ data: { user: null } }))).data?.user;
       if (!user) return;
 
       // 1. Fetch Wallet Balance from Firebase (Primary Source of Truth)
@@ -201,13 +213,19 @@ export default function WalletScreen() {
 
       // Fetch Transaction History from Supabase
       let transactions = [];
+      let transactionsFetchOk = false;
       try {
         const { data, error: tError } = await supabase
           .from("wallet_transactions")
           .select("*")
           .eq("user_id", user.id)
           .order("created_at", { ascending: false });
-        if (data) transactions = data;
+        if (tError) {
+          console.warn("Wallet transactions fetch note:", tError.message);
+        } else if (Array.isArray(data)) {
+          transactions = data;
+          transactionsFetchOk = true;
+        }
       } catch (_) {}
 
       // Fetch current status from Firebase to ensure real-time accuracy for user
@@ -380,6 +398,20 @@ export default function WalletScreen() {
           });
         }
       });
+
+      // If Supabase transaction query failed temporarily, preserve cached non-withdrawal coin rows
+      if (!transactionsFetchOk) {
+        const cachedRaw = await AsyncStorage.getItem("COIN_HISTORY").catch(() => null);
+        const cachedList = safeJsonParse(cachedRaw, []);
+        if (Array.isArray(cachedList)) {
+          cachedList.forEach((cachedItem) => {
+            if (cachedItem && !cachedItem.isWithdrawal && !seenWithdrawalIds.has(cachedItem.id)) {
+              seenWithdrawalIds.add(cachedItem.id);
+              formattedHistory.push(cachedItem);
+            }
+          });
+        }
+      }
 
       // Sort with latest activity on top (when admin updates/approves, it immediately jumps to top)
       formattedHistory.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));

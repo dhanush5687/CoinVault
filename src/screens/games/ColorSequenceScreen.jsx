@@ -178,7 +178,9 @@ export default function ColorSequenceScreen({ navigation }) {
           if (!hasClaimedRef.current) {
             hasClaimedRef.current = true;
             rewardCompletedGame({ gameId: "sequence", gameTitle: "Neon Pattern" }).then((rw) => {
-              setRewardStatus(rw.message);
+              if (isMountedRef.current) {
+                setRewardStatus(rw.message);
+              }
             });
           }
           scheduleTimer(() => {
