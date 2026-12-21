@@ -39,6 +39,9 @@ const syncFirebaseUserSession = async (userId, fields, options = {}) => {
     });
     if (options.incrementLogin) {
       payload.loginCount = increment(1);
+      // An explicit user login re-activates any prior duplicate/deleted tombstone
+      payload.deleted = null;
+      payload.deletedAt = null;
     }
     if (options.incrementLogout) {
       payload.logoutCount = increment(1);
@@ -513,12 +516,11 @@ export const syncUserActivity = async () => {
     const user = sessionData?.session?.user;
     if (!user) return;
 
-    // Do not recreate or overwrite an account that admin marked deleted
+    // Do not recreate or overwrite an account tombstone passively in background sync
     try {
       const database = require("@react-native-firebase/database").default;
       const existingSnap = await database().ref(`/users/${user.id}`).once("value");
       if (existingSnap.exists() && existingSnap.val()?.deleted === true) {
-        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
         return;
       }
     } catch (_) {}

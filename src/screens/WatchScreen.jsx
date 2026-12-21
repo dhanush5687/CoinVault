@@ -106,7 +106,21 @@ export default function WatchScreen({ navigation }) {
             const user = await resolveSignedInUser();
             if (!user) {
                 console.log("⚠️ Watch & Earn: No signed-in user session found.");
-                Alert.alert("Sign In Required", "Please sign in again to earn and save Watch & Earn coins.");
+                Alert.alert(
+                    "Sign In Required",
+                    "Your session expired or was signed out. Please sign in to earn and save Watch & Earn coins.",
+                    [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                            text: "Sign In",
+                            onPress: () =>
+                                navigation.reset({
+                                    index: 0,
+                                    routes: [{ name: "Login" }],
+                                }),
+                        },
+                    ]
+                );
                 return;
             }
 
