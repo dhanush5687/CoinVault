@@ -4,10 +4,18 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import AdmobBannerCard from "../../components/AdmobBannerCard";
-import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
+import {
+  getAvailableAdsCount,
+  preloadRewardedAds,
+  showRewardedAd,
+} from "../../ads/RewardedAdManager";
+import {
+  isInterstitialLoaded,
+  loadInterstitialAd,
+  showInterstitialAd,
+} from "../../ads/InterstitialAdManager";
 import { rewardCompletedGame } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
-import useGameTapAd from "../../hooks/useGameTapAd";
 
 const PADS = [
   { id: 0, label: "CYAN", icon: "⚡", color: "#38bdf8", dimBg: "rgba(56,189,248,0.16)" },
@@ -18,6 +26,7 @@ const PADS = [
 
 const TOTAL_ROUNDS = 4;
 const MAX_LIVES = 3;
+const COMPLETION_AD_COUNT = 4;
 
 const buildSequence = (length) =>
   Array.from({ length }, () => Math.floor(Math.random() * PADS.length));
@@ -38,12 +47,8 @@ export default function ColorSequenceScreen({ navigation }) {
 
   const hasClaimedRef = useRef(false);
   const timersRef = useRef([]);
-  const adPausedRef = useRef(false);
-  const pendingReplayRef = useRef(false);
-  const sequenceRef = useRef(sequence);
-  sequenceRef.current = sequence;
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
+  const isMountedRef = useRef(true);
+  const adRunIdRef = useRef(0);
 
   const clearAllTimers = useCallback(() => {
     timersRef.current.forEach((id) => clearTimeout(id));
@@ -63,13 +68,6 @@ export default function ColorSequenceScreen({ navigation }) {
       setUserStep(0);
       setWrongPad(null);
       setActivePad(null);
-
-      if (adPausedRef.current) {
-        pendingReplayRef.current = true;
-        setStatusText("Paused for ad — pattern will replay...");
-        return;
-      }
-
       setStatusText(`Watch carefully (${seq.length} steps)...`);
 
       seq.forEach((padId, idx) => {
@@ -87,26 +85,45 @@ export default function ColorSequenceScreen({ navigation }) {
     [clearAllTimers, scheduleTimer]
   );
 
-  const { recordGameTap } = useGameTapAd({
-    onAdStart: () => {
-      adPausedRef.current = true;
-      clearAllTimers();
-      setActivePad(null);
-      setWrongPad(null);
-      if (phaseRef.current === "showing") {
-        pendingReplayRef.current = true;
-      }
+  const playCompletionAds = useCallback(
+    (count = COMPLETION_AD_COUNT) => {
+      const runId = ++adRunIdRef.current;
+
+      const showNext = (index) => {
+        if (!isMountedRef.current || adRunIdRef.current !== runId || index >= count) {
+          return;
+        }
+
+        const advance = () => {
+          loadInterstitialAd();
+          preloadRewardedAds();
+          if (!isMountedRef.current || adRunIdRef.current !== runId || index + 1 >= count) {
+            return;
+          }
+          scheduleTimer(() => showNext(index + 1), 450);
+        };
+
+        if (getAvailableAdsCount() > 0) {
+          showRewardedAd(() => {}, advance, () => {
+            showInterstitialAd(() => advance());
+          });
+        } else if (isInterstitialLoaded()) {
+          showInterstitialAd(() => advance());
+        } else {
+          showRewardedAd(() => {}, advance, () => {
+            showInterstitialAd(() => advance());
+          });
+        }
+      };
+
+      showNext(0);
     },
-    onAdEnd: () => {
-      adPausedRef.current = false;
-      if (pendingReplayRef.current) {
-        pendingReplayRef.current = false;
-        playSequence(sequenceRef.current);
-      }
-    },
-  });
+    [scheduleTimer]
+  );
 
   useEffect(() => {
+    isMountedRef.current = true;
+    loadInterstitialAd();
     preloadRewardedAds();
     AsyncStorage.getItem("GAME_BEST_SEQUENCE")
       .then((val) => {
@@ -118,18 +135,23 @@ export default function ColorSequenceScreen({ navigation }) {
     setSequence(initialSeq);
     playSequence(initialSeq);
 
-    return () => clearAllTimers();
+    return () => {
+      isMountedRef.current = false;
+      adRunIdRef.current += 1;
+      clearAllTimers();
+    };
   }, [clearAllTimers, playSequence]);
 
   const startFreshGame = () => {
+    adRunIdRef.current += 1;
     clearAllTimers();
-    pendingReplayRef.current = false;
     hasClaimedRef.current = false;
     setRewardStatus(null);
     setRound(1);
     setLives(MAX_LIVES);
     const seq = buildSequence(2);
     setSequence(seq);
+    loadInterstitialAd();
     preloadRewardedAds();
     playSequence(seq);
   };
@@ -143,9 +165,6 @@ export default function ColorSequenceScreen({ navigation }) {
     if (padId === sequence[userStep]) {
       const nextStep = userStep + 1;
       setUserStep(nextStep);
-
-      const isFinalWin = nextStep === sequence.length && round >= TOTAL_ROUNDS;
-      recordGameTap({ skipAd: isFinalWin });
 
       if (nextStep === sequence.length) {
         if (round > bestRound) {
@@ -163,7 +182,7 @@ export default function ColorSequenceScreen({ navigation }) {
             });
           }
           scheduleTimer(() => {
-            showRewardedAd(() => {}, () => {}, () => {});
+            playCompletionAds(COMPLETION_AD_COUNT);
           }, 400);
         } else {
           const nextRound = round + 1;
@@ -183,8 +202,6 @@ export default function ColorSequenceScreen({ navigation }) {
     const nextLives = lives - 1;
     setLives(nextLives);
     scheduleTimer(() => setWrongPad(null), 350);
-
-    recordGameTap({ skipAd: nextLives <= 0 });
 
     if (nextLives <= 0) {
       setPhase("lost");
