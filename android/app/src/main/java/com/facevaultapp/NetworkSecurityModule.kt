@@ -3,10 +3,13 @@ package com.facevaultapp
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import com.facebook.react.bridge.*
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
@@ -15,8 +18,63 @@ class NetworkSecurityModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun getName(): String = "NetworkSecurityModule"
+
+    private fun emitNetworkChanged() {
+        try {
+            if (reactApplicationContext.hasActiveReactInstance()) {
+                reactApplicationContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit("NetworkSecurityChanged", null)
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun initialize() {
+        super.initialize()
+        try {
+            val cm = reactApplicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    emitNetworkChanged()
+                }
+
+                override fun onLost(network: Network) {
+                    emitNetworkChanged()
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities
+                ) {
+                    emitNetworkChanged()
+                }
+
+                override fun onLinkPropertiesChanged(
+                    network: Network,
+                    linkProperties: LinkProperties
+                ) {
+                    emitNetworkChanged()
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Exception) {}
+    }
+
+    override fun invalidate() {
+        super.invalidate()
+        try {
+            val cb = networkCallback ?: return
+            networkCallback = null
+            val cm = reactApplicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {}
+    }
 
     companion object {
         private val ADBLOCK_DNS_KEYWORDS = listOf(
@@ -182,7 +240,7 @@ class NetworkSecurityModule(reactContext: ReactApplicationContext) :
                 if (hasInternet) {
                     val controlOk = canResolveHost(CONTROL_HOST)
                     if (controlOk) {
-                        adHostsBlocked = AD_HOSTS.any { !canResolveHost(it) }
+                        adHostsBlocked = AD_HOSTS.all { !canResolveHost(it) }
                     }
                 }
 

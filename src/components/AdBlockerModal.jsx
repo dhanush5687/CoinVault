@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  DeviceEventEmitter,
   Modal,
   StyleSheet,
   Text,
@@ -87,18 +88,34 @@ export default function AdBlockerModal({ currentRoute, onExitPlay } = {}) {
     // Immediate fresh check whenever user navigates into a Play / Earn screen
     runCheck({ forceProbe: true });
 
-    const intervalId = setInterval(() => {
-      if (AppState.currentState === "active") {
-        runCheck({ forceProbe: false });
-      }
-    }, 15000);
+    let networkEventTimer = null;
+    const netSub = DeviceEventEmitter.addListener("NetworkSecurityChanged", () => {
+      if (networkEventTimer) clearTimeout(networkEventTimer);
+      networkEventTimer = setTimeout(() => {
+        if (AppState.currentState !== "background") {
+          runCheck({ forceProbe: true });
+        }
+      }, 450);
+    });
 
     return () => {
       unsubStatus();
       appStateSub.remove();
-      clearInterval(intervalId);
+      netSub.remove();
+      if (networkEventTimer) clearTimeout(networkEventTimer);
     };
   }, [applyStatus, isProtectedRoute, runCheck]);
+
+  useEffect(() => {
+    if (!isProtectedRoute) return undefined;
+    const intervalMs = status.blocked ? 3000 : 15000;
+    const intervalId = setInterval(() => {
+      if (AppState.currentState !== "background") {
+        runCheck({ forceProbe: wasBlockedRef.current });
+      }
+    }, intervalMs);
+    return () => clearInterval(intervalId);
+  }, [isProtectedRoute, runCheck, status.blocked]);
 
   const shouldShowModal = isProtectedRoute && status.blocked;
 

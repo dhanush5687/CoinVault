@@ -1,5 +1,5 @@
 import React from 'react';
-import { NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import AdBlockerModal from '../src/components/AdBlockerModal';
 import {
@@ -176,5 +176,43 @@ describe('adBlockerDetectionService & AdBlockerModal', () => {
     const textNodes = renderer.root.findAllByType(require('react-native').Text);
     const renderedText = textNodes.map((n) => n.props.children).flat().join(' ');
     expect(renderedText).toContain('Ad Blocker Detected');
+  });
+
+  test('automatically unlocks when NetworkSecurityChanged fires after VPN/DNS turns off', async () => {
+    jest.useFakeTimers();
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: true,
+      privateDnsActive: true,
+      privateDnsServer: 'dns.adguard.com',
+      adblockDnsMatch: true,
+      adHostsBlocked: true,
+    });
+
+    let renderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<AdBlockerModal currentRoute="PlayGames" />);
+    });
+    expect(renderer.toJSON()).not.toBeNull();
+
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValueOnce({
+      hasInternet: true,
+      vpnActive: false,
+      privateDnsActive: false,
+      privateDnsServer: '',
+      adblockDnsMatch: false,
+      adHostsBlocked: false,
+    });
+
+    await ReactTestRenderer.act(async () => {
+      DeviceEventEmitter.emit('NetworkSecurityChanged');
+      await jest.advanceTimersByTimeAsync(500);
+    });
+
+    expect(renderer.toJSON()).toBeNull();
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+    jest.useRealTimers();
   });
 });
