@@ -20,7 +20,16 @@ import AdmobBannerCard from "../components/AdmobBannerCard";
 import { supabase } from "../config/supabase";
 import { preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
 import { fakeBack } from "../components/FackBack";
-import { getQuizConfig, fetchQuestionsFromApi, fetchOpenTdbQuestions } from "../services/quizService";
+import {
+    getQuizConfig,
+    fetchQuestionsFromApi,
+    fetchOpenTdbQuestions,
+    balanceCorrectAnswerIndices,
+    loadSeenQuestionKeys,
+    markQuestionsAsSeen,
+    selectUnseenQuestions,
+    normalizeQuestionKey,
+} from "../services/quizService";
 
 const { width } = Dimensions.get("window");
 const QUIZ_QUESTION_COUNT = 20;
@@ -349,6 +358,11 @@ export default function QuizScreen({ navigation, route }) {
     const [rewardPoints, setRewardPoints] = useState(2);
     const [penaltyPoints, setPenaltyPoints] = useState(1);
     const [apiQuestions, setApiQuestions] = useState(null);
+    const [fallbackQuestions, setFallbackQuestions] = useState(() =>
+        balanceCorrectAnswerIndices(
+            (QUIZ_CATEGORIES.find((c) => c.id === initialCategory) || QUIZ_CATEGORIES[0]).questions
+        )
+    );
     const [isUsingApi, setIsUsingApi] = useState(false);
     const [isLoadingApi, setIsLoadingApi] = useState(false);
 
@@ -368,24 +382,21 @@ export default function QuizScreen({ navigation, route }) {
     const activeQuestions = useMemo(() => {
         const primary = (isUsingApi && apiQuestions && apiQuestions.length > 0)
             ? apiQuestions
-            : currentCategory.questions;
+            : fallbackQuestions;
         const result = [...primary];
         if (result.length < QUIZ_QUESTION_COUNT) {
-            const seenQuestions = new Set(result.map((q) => String(q.question || "").trim().toLowerCase()));
-            for (const cat of QUIZ_CATEGORIES) {
-                for (const q of cat.questions) {
-                    const key = String(q.question || "").trim().toLowerCase();
-                    if (!seenQuestions.has(key)) {
-                        seenQuestions.add(key);
-                        result.push(q);
-                        if (result.length >= QUIZ_QUESTION_COUNT) break;
-                    }
+            const seenQuestions = new Set(result.map((q) => normalizeQuestionKey(q.question)));
+            for (const q of fallbackQuestions) {
+                const key = normalizeQuestionKey(q.question);
+                if (key && !seenQuestions.has(key)) {
+                    seenQuestions.add(key);
+                    result.push(q);
+                    if (result.length >= QUIZ_QUESTION_COUNT) break;
                 }
-                if (result.length >= QUIZ_QUESTION_COUNT) break;
             }
         }
         return result.slice(0, QUIZ_QUESTION_COUNT);
-    }, [isUsingApi, apiQuestions, currentCategory]);
+    }, [isUsingApi, apiQuestions, fallbackQuestions]);
     const currentQuestion = activeQuestions[currentQuestionIndex] || activeQuestions[0] || currentCategory.questions[0];
 
     // Load Wallet Balance, Preload Rewarded Ad, and Load OpenTDB Trivia Questions
@@ -409,36 +420,66 @@ export default function QuizScreen({ navigation, route }) {
         };
     }, [selectedCategoryId]);
 
+    const buildBalancedFallbackList = (cat, seenSet) => {
+        const catPool = Array.isArray(cat?.questions) ? cat.questions : [];
+        const otherPool = QUIZ_CATEGORIES
+            .filter((c) => c.id !== cat?.id)
+            .flatMap((c) => c.questions || []);
+
+        const { selected: catPicked } = selectUnseenQuestions(catPool, seenSet, QUIZ_QUESTION_COUNT);
+        const combined = [...catPicked];
+        if (combined.length < QUIZ_QUESTION_COUNT) {
+            const usedKeys = new Set(combined.map((q) => normalizeQuestionKey(q.question)));
+            const remaining = otherPool.filter((q) => !usedKeys.has(normalizeQuestionKey(q.question)));
+            const { selected: extraPicked } = selectUnseenQuestions(
+                remaining,
+                seenSet,
+                QUIZ_QUESTION_COUNT - combined.length
+            );
+            combined.push(...extraPicked);
+        }
+        return balanceCorrectAnswerIndices(combined.slice(0, QUIZ_QUESTION_COUNT));
+    };
+
     const loadOpenTdbAndAdminConfig = async () => {
         setIsLoadingApi(true);
+        let seenSet = new Set();
         try {
-            // 🌐 Fetch 20 live questions from Open Trivia DB (https://opentdb.com/api_config.php)
+            seenSet = await loadSeenQuestionKeys();
+        } catch {}
+
+        const preparedFallback = buildBalancedFallbackList(currentCategory, seenSet);
+        setFallbackQuestions(preparedFallback);
+
+        try {
+            // 🌐 Fetch fresh unseen questions from Open Trivia DB (https://opentdb.com/api_config.php)
             let opentdbQ = await fetchOpenTdbQuestions(selectedCategoryId, QUIZ_QUESTION_COUNT);
             if (opentdbQ && opentdbQ.length > 0 && opentdbQ.length < QUIZ_QUESTION_COUNT) {
-                const extraQ = await fetchOpenTdbQuestions("all", QUIZ_QUESTION_COUNT);
-                if (extraQ && extraQ.length > 0) {
-                    const seen = new Set(opentdbQ.map((q) => String(q.question || "").trim().toLowerCase()));
-                    for (const q of extraQ) {
-                        const key = String(q.question || "").trim().toLowerCase();
-                        if (!seen.has(key)) {
-                            seen.add(key);
-                            opentdbQ.push(q);
-                            if (opentdbQ.length >= QUIZ_QUESTION_COUNT) break;
-                        }
+                const seen = new Set(opentdbQ.map((q) => normalizeQuestionKey(q.question)));
+                for (const q of preparedFallback) {
+                    const key = normalizeQuestionKey(q.question);
+                    if (key && !seen.has(key)) {
+                        seen.add(key);
+                        opentdbQ.push(q);
+                        if (opentdbQ.length >= QUIZ_QUESTION_COUNT) break;
                     }
                 }
             }
             if (opentdbQ && opentdbQ.length > 0) {
-                setApiQuestions(opentdbQ.slice(0, QUIZ_QUESTION_COUNT));
+                const balancedApi = balanceCorrectAnswerIndices(opentdbQ.slice(0, QUIZ_QUESTION_COUNT));
+                setApiQuestions(balancedApi);
                 setIsUsingApi(true);
+                await markQuestionsAsSeen(balancedApi);
             } else {
                 setIsUsingApi(false);
                 setApiQuestions(null);
+                await markQuestionsAsSeen(preparedFallback);
             }
         } catch (e) {
             console.warn("OpenTDB load error:", e);
             setIsUsingApi(false);
             setApiQuestions(null);
+            await markQuestionsAsSeen(preparedFallback);
         } finally {
             setIsLoadingApi(false);
         }
@@ -459,8 +500,12 @@ export default function QuizScreen({ navigation, route }) {
             const fetched = await fetchQuestionsFromApi(config.apiUrl.trim());
             setIsLoadingApi(false);
             if (fetched && fetched.length > 0) {
-                setApiQuestions(fetched);
+                const seenSet = await loadSeenQuestionKeys();
+                const { selected } = selectUnseenQuestions(fetched, seenSet, QUIZ_QUESTION_COUNT);
+                const balancedCustom = balanceCorrectAnswerIndices(selected);
+                setApiQuestions(balancedCustom);
                 setIsUsingApi(true);
+                await markQuestionsAsSeen(balancedCustom);
             }
         }
     };
