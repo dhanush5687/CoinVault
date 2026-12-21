@@ -734,33 +734,11 @@ export const atomicRewardCoins = async (amount, reason) => {
       }
     }
 
-    if (!rpcErr && rpcData?.success) {
-      return { success: true, newBalance: rpcData.new_balance, txLogged: true };
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Server reward verification failed.');
     }
 
-    // Fallback to Dec 19 client flow if RPC is unavailable
-    const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-    const user =
-      sessData?.session?.user ||
-      (await supabase.auth.getUser().catch(() => ({ data: { user: null } }))).data?.user;
-    if (!user) throw new Error('User not signed in');
-
-    const { data: prof } = await supabase
-      .from('profiles')
-      .select('wallet_balance')
-      .eq('id', user.id)
-      .single();
-
-    const currentBal = parseInt(prof?.wallet_balance || 0, 10) || 0;
-    const newBal = currentBal + safeAmount;
-
-    const { error: updErr } = await supabase
-      .from('profiles')
-      .update({ wallet_balance: newBal })
-      .eq('id', user.id);
-
-    if (updErr) throw updErr;
-    return { success: true, newBalance: newBal, txLogged: false };
+    return { success: true, newBalance: rpcData.new_balance, txLogged: true };
   } catch (e) {
     console.log("atomicRewardCoins error:", e?.message || e);
     return { success: false, error: e?.message || 'Reward failed' };
@@ -770,38 +748,39 @@ export const atomicRewardCoins = async (amount, reason) => {
 export const atomicQuizPenalty = async (amount, reason) => {
   try {
     const safePenalty = Math.min(Math.max(1, parseInt(amount, 10) || 1), 10);
+    const cleanReason = String(reason || 'Quiz Penalty').slice(0, 140);
     const { data: rpcData, error: rpcErr } = await supabase.rpc('apply_quiz_penalty', {
       p_amount: safePenalty,
-      p_reason: String(reason || 'Quiz Penalty').slice(0, 140),
+      p_reason: cleanReason,
     });
 
     if (!rpcErr && rpcData?.success) {
       return { success: true, newBalance: rpcData.new_balance, txLogged: true };
     }
 
-    // Fallback when apply_quiz_penalty RPC is not deployed on Supabase
-    const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-    const user =
-      sessData?.session?.user ||
-      (await supabase.auth.getUser().catch(() => ({ data: { user: null } }))).data?.user;
-    if (!user) throw new Error('User not signed in');
+    // Fallback to the JWT-verified Edge Function `quiz-penalty` if SQL RPC is not deployed yet
+    const invokePenaltyEdge = async () => {
+      const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      const token = sessData?.session?.access_token;
+      return supabase.functions.invoke('quiz-penalty', {
+        body: { amount: safePenalty, reason: cleanReason },
+        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      });
+    };
 
-    const { data: prof } = await supabase
-      .from('profiles')
-      .select('wallet_balance')
-      .eq('id', user.id)
-      .single();
+    let { data: edgeData, error: edgeErr } = await invokePenaltyEdge();
+    if ((edgeErr || !edgeData?.success) && String(edgeErr?.message || edgeData?.error || '').toLowerCase().includes('auth')) {
+      await supabase.auth.refreshSession().catch(() => {});
+      const retryEdge = await invokePenaltyEdge();
+      edgeData = retryEdge.data;
+      edgeErr = retryEdge.error;
+    }
 
-    const currentBal = parseInt(prof?.wallet_balance || 0, 10) || 0;
-    const newBal = Math.max(0, currentBal - safePenalty);
+    if (edgeErr || !edgeData?.success) {
+      throw new Error(edgeErr?.message || edgeData?.error || rpcErr?.message || 'Server penalty deduction failed.');
+    }
 
-    const { error: updErr } = await supabase
-      .from('profiles')
-      .update({ wallet_balance: newBal })
-      .eq('id', user.id);
-
-    if (updErr) throw updErr;
-    return { success: true, newBalance: newBal, txLogged: false };
+    return { success: true, newBalance: edgeData.new_balance, txLogged: true };
   } catch (e) {
     console.log("atomicQuizPenalty error:", e?.message || e);
     return { success: false, error: e?.message || 'Penalty sync failed' };
@@ -827,51 +806,15 @@ export const atomicProcessWithdrawal = async (amount, description, metadata) => 
       p_metadata: metadata || {},
     });
 
-    if (!rpcErr && rpcData?.success) {
-      return {
-        success: true,
-        transactionId: rpcData.transaction_id,
-        newBalance: rpcData.new_balance,
-      };
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Withdrawal verification failed.');
     }
 
-    // Fallback: Verify current balance directly before deducting (c50e000 flow)
-    const { data: prof, error: profErr } = await supabase
-      .from('profiles')
-      .select('wallet_balance')
-      .eq('id', user.id)
-      .single();
-
-    if (profErr || !prof) throw new Error("Could not fetch profile balance");
-    const currentBal = parseInt(prof.wallet_balance || 0, 10);
-    if (currentBal < parsedAmount) {
-      throw new Error(`Insufficient balance: Available ${currentBal} coins.`);
-    }
-
-    const newBal = currentBal - parsedAmount;
-    const { error: updErr } = await supabase
-      .from('profiles')
-      .update({ wallet_balance: newBal })
-      .eq('id', user.id);
-
-    if (updErr) throw updErr;
-
-    const { data: trans, error: tErr } = await supabase
-      .from('wallet_transactions')
-      .insert([{
-        user_id: user.id,
-        transaction_type: 'Withdrawal',
-        amount: -parsedAmount,
-        balance_after: newBal,
-        description,
-        metadata,
-      }])
-      .select()
-      .single();
-
-    if (tErr) throw tErr;
-
-    return { success: true, transactionId: trans.id, newBalance: newBal };
+    return {
+      success: true,
+      transactionId: rpcData.transaction_id,
+      newBalance: rpcData.new_balance,
+    };
   } catch (e) {
     console.log("atomicProcessWithdrawal error:", e?.message || e);
     return { success: false, error: e?.message || 'Withdrawal failed' };
@@ -887,17 +830,11 @@ export const atomicAdminAdjustCoins = async (targetUserId, newBalance, reason = 
       p_reason: String(reason || 'Admin Adjustment').slice(0, 140),
     });
 
-    if (!rpcErr && rpcData?.success) {
-      return { success: true, newBalance: rpcData.new_balance, txLogged: true };
+    if (rpcErr || !rpcData?.success) {
+      throw new Error(rpcErr?.message || 'Admin balance adjustment rejected by server.');
     }
 
-    const { error: updErr } = await supabase
-      .from('profiles')
-      .update({ wallet_balance: safeNewBalance })
-      .eq('id', targetUserId);
-
-    if (updErr) throw updErr;
-    return { success: true, newBalance: safeNewBalance, txLogged: false };
+    return { success: true, newBalance: rpcData.new_balance, txLogged: true };
   } catch (e) {
     console.log("atomicAdminAdjustCoins error:", e?.message || e);
     return { success: false, error: e?.message || 'Admin adjustment failed' };

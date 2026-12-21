@@ -14,6 +14,11 @@ let isLoading = false;
 let lastErrorTime = 0;
 const ERROR_COOLDOWN_MS = 15000;
 
+export const recoverAppOpenAdOnNetworkChange = () => {
+  lastErrorTime = 0;
+  loadAppOpenAd();
+};
+
 export const loadAppOpenAd = () => {
   const now = Date.now();
   if (isLoading || isLoaded) return;
@@ -87,7 +92,9 @@ export const showAppOpenAd = () => {
       loadAppOpenAd();
     }
   } else {
-    console.log("⚠️ AdMob: AppOpen not ready, triggering live load");
+    if (!isLoading && Date.now() - lastErrorTime >= ERROR_COOLDOWN_MS) {
+      console.log("ℹ️ AdMob: AppOpen not ready yet, loading live ad...");
+    }
     loadAppOpenAd();
   }
 };

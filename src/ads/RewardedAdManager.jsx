@@ -18,6 +18,8 @@ let isShowingAd = false;
 let pendingShowRequest = null;
 let pendingTimeoutId = null;
 let lastErrorTime = 0;
+let lastLoadedAt = 0;
+let lastErrorMessage = "";
 let consecutiveErrors = 0;
 
 const createAd = () =>
@@ -49,6 +51,8 @@ export const preloadRewardedAds = () => {
       errorListener();
       isPreloading = false;
       consecutiveErrors = 0;
+      lastLoadedAt = Date.now();
+      lastErrorMessage = "";
       console.log(`🎯 AdMob: Rewarded Loaded Successfully (${adQueue.length + 1}/${BUFFER_SIZE})`);
 
       // If a user is waiting for an ad to show right now:
@@ -71,6 +75,7 @@ export const preloadRewardedAds = () => {
       errorListener();
       isPreloading = false;
       lastErrorTime = Date.now();
+      lastErrorMessage = String(err?.message || err || "");
       consecutiveErrors += 1;
       console.log("❌ AdMob: Rewarded Load Error:", err.message);
       reportAdHostNetworkError(err?.message || err);
@@ -196,7 +201,26 @@ export const showRewardedAd = (onReward, onNoAds, onClosed) => {
   }
 };
 
+export const recoverRewardedAdsOnNetworkChange = () => {
+  lastErrorTime = 0;
+  consecutiveErrors = 0;
+  preloadRewardedAds();
+};
+
 export const getAvailableAdsCount = () => adQueue.length;
+
+export const getRewardedAdHealth = () => ({
+  queueCount: adQueue.length,
+  isShowing: isShowingAd,
+  lastLoadedAt,
+  lastErrorTime,
+  lastErrorMessage,
+  consecutiveErrors,
+  isHealthy:
+    adQueue.length > 0 ||
+    isShowingAd ||
+    (lastLoadedAt > 0 && lastLoadedAt >= lastErrorTime),
+});
 
 /**
  * Async helper for marathon/continuous play.

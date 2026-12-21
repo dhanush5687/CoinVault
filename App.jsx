@@ -65,7 +65,7 @@
 import React, { useEffect } from "react";
 import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { Linking, StatusBar } from "react-native";
+import { DeviceEventEmitter, Linking, NativeModules, StatusBar } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { HotUpdater } from '@hot-updater/react-native';
@@ -74,9 +74,9 @@ import ErrorBoundary from "./src/components/ErrorBoundary";
 
 // 🔥 Ads
 import mobileAds from "react-native-google-mobile-ads";
-import { preloadRewardedAds } from "./src/ads/RewardedAdManager";
-import { loadAppOpenAd, showAppOpenAd } from "./src/ads/AppOpenManager";
-import { loadInterstitialAd } from "./src/ads/InterstitialAdManager";
+import { preloadRewardedAds, recoverRewardedAdsOnNetworkChange } from "./src/ads/RewardedAdManager";
+import { loadAppOpenAd, recoverAppOpenAdOnNetworkChange, showAppOpenAd } from "./src/ads/AppOpenManager";
+import { loadInterstitialAd, recoverInterstitialAdOnNetworkChange } from "./src/ads/InterstitialAdManager";
 
 // Screens
 import SplashScreen from "./src/screens/SplashScreen";
@@ -157,7 +157,8 @@ function App() {
                     showAppOpenAd();
                 }
                 const now = Date.now();
-                if (!__DEV__ && !isCheckingOta && now - lastOtaCheckMs > 60000) {
+                const isDebugNative = Boolean(NativeModules?.NetworkSecurityModule?.isDebugBuild);
+                if (!__DEV__ && !isDebugNative && !isCheckingOta && now - lastOtaCheckMs > 60000) {
                     lastOtaCheckMs = now;
                     isCheckingOta = true;
                     HotUpdater.checkForUpdate({ updateStrategy: "appVersion" })
@@ -208,8 +209,21 @@ function App() {
         // Register FCM push notifications (background/killed & foreground tap navigation)
         const stopPushNotifications = initPushNotifications(navigationRef);
 
+        // Immediately clear ad retry backoffs and preload when network changes (e.g. Wi-Fi <-> Mobile Data)
+        let networkRecoverTimer = null;
+        const networkSub = DeviceEventEmitter.addListener("NetworkSecurityChanged", () => {
+            if (networkRecoverTimer) clearTimeout(networkRecoverTimer);
+            networkRecoverTimer = setTimeout(() => {
+                recoverRewardedAdsOnNetworkChange();
+                recoverInterstitialAdOnNetworkChange();
+                recoverAppOpenAdOnNetworkChange();
+            }, 800);
+        });
+
         return () => {
             subscription.remove();
+            networkSub.remove();
+            if (networkRecoverTimer) clearTimeout(networkRecoverTimer);
             clearTimeout(reviewTimeout);
             stopScreenTime();
             stopPushNotifications();
@@ -288,9 +302,15 @@ function App() {
 }
 
 const otaResolver = createResilientOtaResolver();
+const isDebugRuntime =
+    (typeof __DEV__ !== "undefined" && __DEV__) ||
+    Boolean(NativeModules?.NetworkSecurityModule?.isDebugBuild);
+const RootApp = isDebugRuntime
+    ? App
+    : HotUpdater.wrap({
+          resolver: otaResolver,
+          updateStrategy: "appVersion",
+          fallbackComponent: OnAirUpdateScreen,
+      })(App);
 
-export default HotUpdater.wrap({
-    resolver: otaResolver,
-    updateStrategy: "appVersion",
-    fallbackComponent: OnAirUpdateScreen,
-})(App);
+export default RootApp;

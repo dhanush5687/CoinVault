@@ -5,7 +5,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import AdmobBannerCard from "../../components/AdmobBannerCard";
 import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
-import { rewardCompletedGame } from "../../services/gameService";
+import { showGameCompletionAdAndReward } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
 import useGameTapAd from "../../hooks/useGameTapAd";
 
@@ -123,9 +123,16 @@ export default function TicTacToeScreen({ navigation }) {
         AsyncStorage.setItem("GAME_BEST_TTT", String(nextTotal)).catch(() => {});
         if (!hasClaimedRef.current) {
           hasClaimedRef.current = true;
-          rewardCompletedGame({ gameId: "tictactoe", gameTitle: "Tic-Tac-Toe" }).then((rw) => {
-            setRewardStatus(rw.message);
-          });
+          setRewardStatus("Watch completion ad to claim your coins...");
+          if (winAdTimerRef.current) clearTimeout(winAdTimerRef.current);
+          winAdTimerRef.current = setTimeout(() => {
+            showGameCompletionAdAndReward({
+              gameId: "tictactoe",
+              gameTitle: "Tic-Tac-Toe",
+              onStatus: (msg) => setRewardStatus(msg),
+            });
+          }, 350);
+          return true;
         }
       } else {
         setScores((s) => ({ ...s, o: s.o + 1 }));

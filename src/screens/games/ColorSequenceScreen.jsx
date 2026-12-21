@@ -88,9 +88,30 @@ export default function ColorSequenceScreen({ navigation }) {
   const playCompletionAds = useCallback(
     (count = COMPLETION_AD_COUNT) => {
       const runId = ++adRunIdRef.current;
+      let playedCount = 0;
+      let rewardCredited = false;
+
+      const tryCreditAfterAd = () => {
+        if (rewardCredited || !isMountedRef.current || adRunIdRef.current !== runId) {
+          return;
+        }
+        rewardCredited = true;
+        rewardCompletedGame({ gameId: "sequence", gameTitle: "Neon Pattern" }).then((rw) => {
+          if (isMountedRef.current) {
+            setRewardStatus(rw.message);
+          }
+        });
+      };
+
+      const finishRun = () => {
+        if (isMountedRef.current && adRunIdRef.current === runId && playedCount === 0) {
+          setRewardStatus("No ads available right now — coins are only added when an ad shows.");
+        }
+      };
 
       const showNext = (index) => {
         if (!isMountedRef.current || adRunIdRef.current !== runId || index >= count) {
+          finishRun();
           return;
         }
 
@@ -98,21 +119,57 @@ export default function ColorSequenceScreen({ navigation }) {
           loadInterstitialAd();
           preloadRewardedAds();
           if (!isMountedRef.current || adRunIdRef.current !== runId || index + 1 >= count) {
+            finishRun();
             return;
           }
           scheduleTimer(() => showNext(index + 1), 450);
         };
 
+        const handleInterstitialFallback = () => {
+          showInterstitialAd((didShow) => {
+            if (didShow) {
+              playedCount += 1;
+              tryCreditAfterAd();
+            }
+            advance();
+          });
+        };
+
+        let rewardEarned = false;
         if (getAvailableAdsCount() > 0) {
-          showRewardedAd(() => {}, advance, () => {
-            showInterstitialAd(() => advance());
-          });
+          showRewardedAd(
+            () => {
+              rewardEarned = true;
+            },
+            () => {
+              handleInterstitialFallback();
+            },
+            (rewardClaimed) => {
+              if (rewardEarned || rewardClaimed) {
+                playedCount += 1;
+                tryCreditAfterAd();
+              }
+              handleInterstitialFallback();
+            }
+          );
         } else if (isInterstitialLoaded()) {
-          showInterstitialAd(() => advance());
+          handleInterstitialFallback();
         } else {
-          showRewardedAd(() => {}, advance, () => {
-            showInterstitialAd(() => advance());
-          });
+          showRewardedAd(
+            () => {
+              rewardEarned = true;
+            },
+            () => {
+              handleInterstitialFallback();
+            },
+            (rewardClaimed) => {
+              if (rewardEarned || rewardClaimed) {
+                playedCount += 1;
+                tryCreditAfterAd();
+              }
+              handleInterstitialFallback();
+            }
+          );
         }
       };
 
@@ -177,11 +234,7 @@ export default function ColorSequenceScreen({ navigation }) {
           setStatusText(`Pattern Master! All ${TOTAL_ROUNDS} rounds cleared!`);
           if (!hasClaimedRef.current) {
             hasClaimedRef.current = true;
-            rewardCompletedGame({ gameId: "sequence", gameTitle: "Neon Pattern" }).then((rw) => {
-              if (isMountedRef.current) {
-                setRewardStatus(rw.message);
-              }
-            });
+            setRewardStatus("Watch completion ads to claim your coins...");
           }
           scheduleTimer(() => {
             playCompletionAds(COMPLETION_AD_COUNT);

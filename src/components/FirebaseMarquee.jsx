@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
-  Text,
+  ScrollView,
   Animated,
   Dimensions,
   TouchableOpacity,
   StyleSheet,
   I18nManager,
+  Easing,
 } from "react-native";
 import database from "@react-native-firebase/database";
 
@@ -21,16 +22,16 @@ export default function FirebaseMarquee({
   const translateX = useRef(new Animated.Value(screenWidth)).current;
   const [messages, setMessages] = useState([]);
   const [index, setIndex] = useState(0);
+  const [cycle, setCycle] = useState(0);
   const [speed, setSpeed] = useState(8000);
+  const [containerWidth, setContainerWidth] = useState(Math.max(screenWidth - 20, 280));
+  const [textWidth, setTextWidth] = useState(0);
 
   const lang = language || (I18nManager.isRTL ? "hi" : "en");
 
   /* ================= FIREBASE ================= */
   useEffect(() => {
-    // Message listener
     const msgRef = database().ref(`/marqueeMessages/${lang}`);
-
-    // Config listener
     const confRef = database().ref("/marqueeConfig/speed");
 
     const onMsgChange = msgRef.on("value", (snap) => {
@@ -39,13 +40,16 @@ export default function FirebaseMarquee({
         return;
       }
       const data = snap.val();
-      const activeMessages = Object.keys(data).map(key => ({
-        id: key,
-        ...data[key]
-      })).filter(m => m.active === true && m.text);
+      const activeMessages = Object.keys(data)
+        .map((key) => ({
+          id: key,
+          ...data[key],
+        }))
+        .filter((m) => m.active === true && m.text);
 
       setMessages(activeMessages);
       setIndex(0);
+      setTextWidth(0);
     });
 
     const onConfChange = confRef.on("value", (snap) => {
@@ -60,59 +64,87 @@ export default function FirebaseMarquee({
     };
   }, [lang]);
 
+  const safeIndex = messages.length > 0 ? index % messages.length : 0;
+  const currentMsg = messages[safeIndex] || messages[0];
+
   /* ================= ANIMATION ================= */
   useEffect(() => {
-    if (messages.length === 0) return;
+    if (messages.length === 0 || textWidth <= 0 || containerWidth <= 0) return;
 
     translateX.stopAnimation();
-    translateX.setValue(screenWidth);
+    translateX.setValue(containerWidth);
 
-    const animate = () => {
-      Animated.timing(translateX, {
-        toValue: -screenWidth - 200, // Extra buffer for long text
-        duration: speed,
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) {
-          // If we only have 1 message, we force the index update logic
-          // to trigger this effect again even if the index is same.
-          // But since index depends on state, we manually reset it or toggle it.
-          setIndex(prev => (messages.length > 1 ? (prev + 1) % messages.length : -1));
+    // Travel the full container + full measured text width so long messages never cut off
+    const totalDistance = containerWidth + textWidth + 24;
+    const baseDistance = Math.max(containerWidth + 200, 1);
+    const duration = Math.max(
+      4000,
+      Math.round((totalDistance / baseDistance) * Math.max(speed, 4000))
+    );
+
+    const anim = Animated.timing(translateX, {
+      toValue: -(textWidth + 24),
+      duration,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    });
+
+    anim.start(({ finished }) => {
+      if (finished) {
+        if (messages.length > 1) {
+          setTextWidth(0);
+          setIndex((prev) => (prev + 1) % messages.length);
+        } else {
+          setCycle((prev) => prev + 1);
         }
-      });
-    };
-
-    // If index was set to -1 (toggle trick for 1 message), reset to 0
-    if (index === -1) {
-      setIndex(0);
-      return;
-    }
-
-    animate();
+      }
+    });
 
     return () => translateX.stopAnimation();
-  }, [index, messages.length, speed]);
+  }, [safeIndex, cycle, messages.length, speed, containerWidth, textWidth, translateX]);
 
   if (messages.length === 0) return null;
-
-  const currentMsg = messages[index] || messages[0];
 
   return (
     <TouchableOpacity
       activeOpacity={0.8}
       onPress={() => onPress && onPress(currentMsg)}
     >
-      <View style={[styles.container, containerStyle]}>
-        <Animated.Text
-          numberOfLines={1}
-          style={[
-            styles.text,
-            textStyle,
-            { transform: [{ translateX }] },
-          ]}
+      <View
+        style={[styles.container, containerStyle]}
+        onLayout={(e) => {
+          const w = e.nativeEvent?.layout?.width;
+          if (w > 0 && Math.abs(w - containerWidth) > 1) {
+            setContainerWidth(w);
+          }
+        }}
+      >
+        <ScrollView
+          horizontal
+          scrollEnabled={false}
+          showsHorizontalScrollIndicator={false}
+          pointerEvents="none"
+          contentContainerStyle={styles.scrollTrack}
         >
-          {currentMsg?.text}
-        </Animated.Text>
+          <Animated.Text
+            key={`${currentMsg?.id || safeIndex}`}
+            numberOfLines={1}
+            ellipsizeMode="clip"
+            onLayout={(e) => {
+              const w = e.nativeEvent?.layout?.width;
+              if (w > 0 && Math.abs(w - textWidth) > 1) {
+                setTextWidth(w);
+              }
+            }}
+            style={[
+              styles.text,
+              textStyle,
+              { transform: [{ translateX }] },
+            ]}
+          >
+            {String(currentMsg?.text || "").trim()}
+          </Animated.Text>
+        </ScrollView>
       </View>
     </TouchableOpacity>
   );
@@ -130,12 +162,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#334155",
   },
+  scrollTrack: {
+    flexGrow: 1,
+    alignItems: "center",
+    flexDirection: "row",
+  },
   text: {
-    position: "absolute",
+    flexShrink: 0,
     color: "#facc15",
     fontSize: 15,
     fontWeight: "bold",
-    whiteSpace: 'nowrap'
   },
 });
 // import React, { useEffect, useRef, useState } from "react";

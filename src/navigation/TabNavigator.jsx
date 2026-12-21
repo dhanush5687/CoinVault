@@ -1,6 +1,7 @@
 
 
 import React from "react";
+import { CommonActions } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { View, Text, Animated } from "react-native";
 
@@ -25,7 +26,7 @@ function TabIcon({ icon, focused, color, lottie }) {
       tension: 60,
       useNativeDriver: true,
     }).start();
-  }, [focused]);
+  }, [focused, anim]);
 
   const translateY = anim.interpolate({
     inputRange: [0, 1],
@@ -77,6 +78,17 @@ function TabIcon({ icon, focused, color, lottie }) {
 export default function TabNavigator() {
   return (
     <Tab.Navigator
+      screenListeners={({ navigation, route }) => ({
+        tabPress: (e) => {
+          if (!navigation.isFocused()) {
+            e.preventDefault();
+            navigation.dispatch({
+              ...CommonActions.navigate(route.name, route.params),
+              target: navigation.getState().key,
+            });
+          }
+        },
+      })}
       screenOptions={{
         headerShown: false,
         tabBarShowLabel: false,
@@ -164,7 +176,7 @@ export default function TabNavigator() {
 //       tension: 70,
 //       useNativeDriver: true,
 //     }).start();
-//   }, [focused]);
+//   }, [focused, anim]);
 
 //   const rotateX = anim.interpolate({
 //     inputRange: [0, 1],

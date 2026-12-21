@@ -8,6 +8,8 @@ export default function AdmobBannerCard({
   style,
   asCard = true,
   size = BannerAdSize.ADAPTIVE_BANNER,
+  onAdLoaded,
+  onAdFailedToLoad,
 }) {
   const [adLoaded, setAdLoaded] = useState(false);
 
@@ -33,10 +35,13 @@ export default function AdmobBannerCard({
           }}
           onAdLoaded={() => {
             setAdLoaded(true);
+            onAdLoaded?.();
           }}
           onAdFailedToLoad={(error) => {
             console.log("❌ AdMob: Banner Load Error:", error.message);
+            setAdLoaded(false);
             reportAdHostNetworkError(error?.message || error);
+            onAdFailedToLoad?.(error);
           }}
         />
       </View>

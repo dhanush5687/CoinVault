@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import {
     View,
     Text,
@@ -8,14 +8,11 @@ import {
     Image,
     Alert,
     ScrollView,
-    Animated,
-    Dimensions,
     I18nManager,
     Linking,
     Modal,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { getDatabase, ref, onValue } from "@react-native-firebase/database";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import DeviceInfo from "react-native-device-info";
 import { launchImageLibrary } from "react-native-image-picker";
@@ -27,11 +24,10 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import { BannerAd, BannerAdSize } from "react-native-google-mobile-ads";
 import { ADMOB_BANNER_ID, VERSION_NAME } from "@env";
 import AdmobBannerCard from "../components/AdmobBannerCard";
+import FirebaseMarquee from "../components/FirebaseMarquee";
 import { showAppOpenAd } from "../ads/AppOpenManager";
 import { useFocusEffect } from "@react-navigation/native";
-import { useCallback } from "react";
 
-const screenWidth = Dimensions.get("window").width;
 const countries = ["India", "USA", "UK", "Canada", "Australia"];
 const genders = ["Male", "Female", "Other"];
 
@@ -48,17 +44,11 @@ export default function ProfileScreen({ navigation }) {
     const [contactVisible, setContactVisible] = useState(false);
     const [hasUnreadSupport, setHasUnreadSupport] = useState(false);
 
-    /* ================= MARQUEE ================= */
-    const translateX = useRef(new Animated.Value(screenWidth)).current;
-    const [messages, setMessages] = useState([]);
-    const [index, setIndex] = useState(0);
-    const [speed, setSpeed] = useState(12000);
     const language = I18nManager.isRTL ? "hi" : "en";
 
     /* ================= INIT ================= */
     useEffect(() => {
         initProfile();
-        listenMarquee();
 
         // 💬 Realtime listener for Support unread indication
         const unsubscribeChat = subscribeToSupportChat(({ hasUnread }) => {
@@ -245,69 +235,6 @@ export default function ProfileScreen({ navigation }) {
         );
     };
 
-    /* ================= FIREBASE MARQUEE (MODULAR) ================= */
-    const listenMarquee = () => {
-        const db = getDatabase();
-        // speed
-        const speedRef = ref(db, "/marqueeConfig/speed");
-        const unsubSpeed = onValue(speedRef, (s) => {
-            if (s.exists() && typeof s.val() === "number") {
-                setSpeed(s.val());
-            }
-        });
-
-        // messages
-        const msgRef = ref(db, `/marqueeMessages/${language}`);
-        const unsubMsg = onValue(msgRef, (snap) => {
-            if (!snap.exists()) {
-                setMessages([]);
-                return;
-            }
-
-            const data = snap.val();
-
-            const activeMessages = Object.values(data)
-                .filter(
-                    (item) =>
-                        item &&
-                        typeof item === "object" &&
-                        item.active === true
-                )
-                .map((item) => ({
-                    text: item.text || "",
-                    action: item.action || null,
-                }));
-
-            setMessages(activeMessages);
-            setIndex(0);
-        });
-
-        return () => {
-            if (unsubSpeed) unsubSpeed();
-            if (unsubMsg) unsubMsg();
-        };
-    };
-
-    /* ================= MARQUEE ANIMATION ================= */
-    useEffect(() => {
-        if (!messages || messages.length === 0) return;
-
-        translateX.setValue(screenWidth);
-
-        Animated.timing(translateX, {
-            toValue: -screenWidth * 1.6,
-            duration: speed,
-            useNativeDriver: true,
-        }).start(() => {
-            setIndex((prev) => (prev + 1) % messages.length);
-        });
-    }, [index, messages, speed]);
-
-    const onMarqueePress = () => {
-        const action = messages[index]?.action;
-        if (action) navigation.navigate(action);
-    };
-
     const logout = async () => {
         await signOut(); // Ensure Supabase signout
         await AsyncStorage.clear();
@@ -329,18 +256,14 @@ export default function ProfileScreen({ navigation }) {
             <Text style={styles.title}>Create / Update Profile</Text>
 
             {/* 🔁 SAFE MARQUEE */}
-            {messages.length > 0 && (
-                <TouchableOpacity activeOpacity={0.8} onPress={onMarqueePress}>
-                    <View style={styles.marquee}>
-                        <Animated.Text
-                            numberOfLines={1}
-                            style={[styles.marqueeText, { transform: [{ translateX }] }]}
-                        >
-                            {messages[index]?.text}
-                        </Animated.Text>
-                    </View>
-                </TouchableOpacity>
-            )}
+            <FirebaseMarquee
+                language={language}
+                containerStyle={styles.marquee}
+                textStyle={styles.marqueeText}
+                onPress={(msg) => {
+                    if (msg?.action) navigation.navigate(msg.action);
+                }}
+            />
 
             {/* IMAGE */}
             <TouchableOpacity style={styles.imageBox} onPress={pickImage}>
@@ -545,16 +468,14 @@ const styles = StyleSheet.create({
         height: 40,
         backgroundColor: "#020617",
         borderRadius: 8,
-        overflow: "hidden",
-        justifyContent: "center",
+        marginHorizontal: 0,
         marginVertical: 12,
+        borderWidth: 0,
     },
     marqueeText: {
-        position: "absolute",
         color: "#facc15",
         fontSize: 15,
         fontWeight: "600",
-        paddingHorizontal: 10,
     },
 
     imageBox: {

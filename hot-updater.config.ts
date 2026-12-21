@@ -14,7 +14,8 @@ export default defineConfig({
     enableHermes: true,
   }),
   signing: {
-    enabled: true,
+    // Disabled until a new Play Store build ships with com.hotupdater.PUBLIC_KEY baked into AndroidManifest.xml
+    enabled: false,
     privateKeyPath: process.env.HOT_UPDATER_PRIVATE_KEY_PATH || "./keys/private-key.pem",
   },
   storage: supabaseStorage({

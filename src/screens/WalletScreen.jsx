@@ -12,6 +12,7 @@ import {
   Modal,
   ScrollView,
   ActivityIndicator,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -22,6 +23,13 @@ import AdmobBannerCard from "../components/AdmobBannerCard";
 import { showAppOpenAd } from "../ads/AppOpenManager";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback } from "react";
+import {
+  FAKE_REQUEST_REASON,
+  FAKE_REQUEST_STATUS,
+  isFakeRequestRecord,
+  isPayPalRequest,
+  resolveWithdrawalDisplayState,
+} from "../utils/paymentRequestHelpers";
 
 const COIN_RATE = 0.01;            // 1 coin = ₹0.01 INR
 const USD_RATE = 0.48 / 45;        // ₹45 INR = $0.48 USD (1 INR ≈ $0.01067 USD)
@@ -86,6 +94,31 @@ export default function WalletScreen() {
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const isSubmittingRef = useRef(false);
   const withdrawUnsubsRef = useRef([]);
+  const hasSyncedInitialPayoutRef = useRef(false);
+  const alertedFakeIdsRef = useRef(new Set());
+
+  const notifyFakeRequestDetected = async (fakeIds) => {
+    const ids = (Array.isArray(fakeIds) ? fakeIds : [fakeIds]).filter(Boolean);
+    if (ids.length === 0) return;
+    try {
+      const seenRaw = await AsyncStorage.getItem("SEEN_FAKE_REQUEST_ALERT_IDS");
+      const seenList = safeJsonParse(seenRaw, []);
+      const seenSet = new Set(Array.isArray(seenList) ? seenList : []);
+      const unseen = ids.filter((id) => !seenSet.has(id) && !alertedFakeIdsRef.current.has(id));
+      if (unseen.length === 0) return;
+      unseen.forEach((id) => {
+        seenSet.add(id);
+        alertedFakeIdsRef.current.add(id);
+      });
+      await AsyncStorage.setItem("SEEN_FAKE_REQUEST_ALERT_IDS", JSON.stringify(Array.from(seenSet)));
+      Alert.alert(
+        "🚨 Fake Request Detected",
+        unseen.length === 1
+          ? "Your payment request was deleted by admin because a fake request was detected."
+          : `${unseen.length} payment requests were deleted by admin because fake requests were detected.`
+      );
+    } catch (_) {}
+  };
 
   const safeJsonParse = (raw, fallback) => {
     try {
@@ -204,10 +237,13 @@ export default function WalletScreen() {
         }
 
         setUserCountry(resolvedCountry);
-        if (resolvedCountry !== "India") {
-          setPayoutType("PayPal");
-        } else {
-          setPayoutType("UPI");
+        if (!hasSyncedInitialPayoutRef.current) {
+          hasSyncedInitialPayoutRef.current = true;
+          if (resolvedCountry !== "India") {
+            setPayoutType("PayPal");
+          } else {
+            setPayoutType("UPI");
+          }
         }
       } catch (_) {}
 
@@ -230,10 +266,12 @@ export default function WalletScreen() {
 
       // Fetch current status from Firebase to ensure real-time accuracy for user
       let fbData = {};
+      let fbFetchOk = false;
       try {
         const withdrawQuery = query(ref(db, "/withdraw_requests"), orderByChild("userId"), equalTo(user.id));
         const fbSnap = await get(withdrawQuery);
         fbData = fbSnap.val() || {};
+        fbFetchOk = true;
       } catch (_) {}
 
       // Collect all refund transactions by originalId to prevent duplicate rows
@@ -265,36 +303,40 @@ export default function WalletScreen() {
         }
         seenWithdrawalIds.add(t.id);
 
-        let status = "Completed";
-        let rejectReason = null;
-        let utrId = t.metadata?.utrId;
-        let paidAt = t.metadata?.paidAt;
-        let refundedAt = t.metadata?.refundedAt;
-        let updatedAt = t.metadata?.updatedAt || t.metadata?.lastUpdated;
-        let paymentMethod = t.metadata?.paymentMethod || (t.metadata?.upi?.toLowerCase().includes("paypal") ? "PayPal" : "UPI");
+        const fbMatch = fbData[t.id] || null;
+        const resolvedWithdraw = resolveWithdrawalDisplayState({
+          fbMatch,
+          metadata: t.metadata,
+          createdAt: t.created_at,
+          fbFetchOk: fbFetchOk && t.transaction_type === "Withdrawal",
+        });
 
-        // Merge Firebase Status if available (it has the latest "Paid" or "Refunded" update from Admin)
-        const fbMatch = fbData[t.id];
-        if (fbMatch) {
-          status = fbMatch.status || "Pending";
-          rejectReason = fbMatch.rejectReason || null;
-          utrId = fbMatch.utrId || utrId;
-          paidAt = fbMatch.paidAt || paidAt;
-          refundedAt = fbMatch.refundedAt || refundedAt;
-          updatedAt = fbMatch.updatedAt || fbMatch.lastUpdated || updatedAt;
-          if (fbMatch.paymentMethod) paymentMethod = fbMatch.paymentMethod;
-        } else if (t.transaction_type === "Withdrawal" && t.metadata && t.metadata.status) {
-          status = t.metadata.status;
-          rejectReason = t.metadata.rejectReason;
-        } else if (t.transaction_type === "Refund") {
+        let status = resolvedWithdraw.status;
+        let rejectReason = resolvedWithdraw.rejectReason;
+        let utrId = resolvedWithdraw.utrId;
+        let paidAt = resolvedWithdraw.paidAt;
+        let refundedAt = resolvedWithdraw.refundedAt;
+        let deletedAt = resolvedWithdraw.deletedAt;
+        let updatedAt = resolvedWithdraw.updatedAt;
+        let fakeDetected = resolvedWithdraw.fakeDetected;
+        let paymentMethod = isPayPalRequest({
+          paymentMethod: fbMatch?.paymentMethod || t.metadata?.paymentMethod,
+          currency: fbMatch?.currency || t.metadata?.currency,
+          upi: fbMatch?.upi || t.metadata?.upi,
+        })
+          ? "PayPal"
+          : "UPI";
+
+        if (!fbMatch && t.transaction_type === "Refund") {
           status = "Refunded";
-          rejectReason = t.metadata?.reason;
+          rejectReason = t.metadata?.reason || rejectReason;
         }
 
         // Check if there is a linked refund transaction that marks this withdrawal as refunded
         const linkedRefund = refundByOriginalId[t.id];
         if (linkedRefund) {
           status = "Refunded";
+          fakeDetected = false;
           if (!rejectReason) {
             rejectReason = linkedRefund.metadata?.reason || "Details rejected by admin";
           }
@@ -315,6 +357,10 @@ export default function WalletScreen() {
           const r = new Date(refundedAt).getTime();
           if (!isNaN(r) && r > effectiveTime) effectiveTime = r;
         }
+        if (deletedAt) {
+          const d = new Date(deletedAt).getTime();
+          if (!isNaN(d) && d > effectiveTime) effectiveTime = d;
+        }
         if (updatedAt) {
           const u = typeof updatedAt === "number" ? updatedAt : new Date(updatedAt).getTime();
           if (!isNaN(u) && u > effectiveTime) effectiveTime = u;
@@ -325,7 +371,7 @@ export default function WalletScreen() {
         const isWithdrawalRow = sourceInfo.key === "withdraw" || sourceInfo.key === "refund";
         const displayStatus = isWithdrawalRow
           ? status
-          : (coinsVal >= 0 ? "Credited" : "Deducted");
+          : ((coinsVal >= 0 && sourceInfo.key !== "quiz_penalty") ? "Credited" : "Deducted");
 
         formattedHistory.push({
           id: t.id,
@@ -339,10 +385,12 @@ export default function WalletScreen() {
           coins: coinsVal,
           balanceAfter: t.balance_after !== undefined && t.balance_after !== null ? parseFloat(t.balance_after) : null,
           status: displayStatus,
+          fakeDetected: isWithdrawalRow ? fakeDetected : false,
           rejectReason: rejectReason,
           utrId: utrId,
           paidAt: paidAt,
           refundedAt: refundedAt,
+          deletedAt: deletedAt,
           paymentMethod: paymentMethod,
           date: new Date(t.created_at).toLocaleString(),
           timestamp: effectiveTime,
@@ -354,6 +402,7 @@ export default function WalletScreen() {
         if (!seenWithdrawalIds.has(key)) {
           seenWithdrawalIds.add(key);
           const req = fbData[key];
+          const isFakeReq = isFakeRequestRecord(req);
           let reqTime = req.timestamp || 0;
           if (req.paidAt) {
             const p = new Date(req.paidAt).getTime();
@@ -362,6 +411,10 @@ export default function WalletScreen() {
           if (req.refundedAt) {
             const r = new Date(req.refundedAt).getTime();
             if (!isNaN(r) && r > reqTime) reqTime = r;
+          }
+          if (req.deletedAt) {
+            const d = new Date(req.deletedAt).getTime();
+            if (!isNaN(d) && d > reqTime) reqTime = d;
           }
           if (req.lastUpdated && typeof req.lastUpdated === "number" && req.lastUpdated > reqTime) {
             reqTime = req.lastUpdated;
@@ -387,12 +440,14 @@ export default function WalletScreen() {
             isWithdrawal: true,
             coins: -Math.abs(parseFloat(req.coins || 0)),
             balanceAfter: null,
-            status: req.status || "Pending",
-            rejectReason: req.rejectReason || null,
+            status: isFakeReq ? FAKE_REQUEST_STATUS : (req.status || "Pending"),
+            fakeDetected: isFakeReq,
+            rejectReason: isFakeReq ? (req.rejectReason || FAKE_REQUEST_REASON) : (req.rejectReason || null),
             utrId: req.utrId || null,
             paidAt: req.paidAt || null,
             refundedAt: req.refundedAt || null,
-            paymentMethod: req.paymentMethod || (req.upi?.toLowerCase().includes("paypal") ? "PayPal" : "UPI"),
+            deletedAt: req.deletedAt || null,
+            paymentMethod: isPayPalRequest(req) ? "PayPal" : "UPI",
             date: req.date || (req.timestamp ? new Date(req.timestamp).toLocaleString() : new Date().toLocaleString()),
             timestamp: typeof reqTime === "number" && !isNaN(reqTime) ? reqTime : 0,
           });
@@ -419,6 +474,12 @@ export default function WalletScreen() {
       setHistory(formattedHistory);
       // Persist for offline view
       await AsyncStorage.setItem("COIN_HISTORY", JSON.stringify(formattedHistory));
+
+      // Alert user once when admin deleted a payment request as fake
+      const fakeReqIds = formattedHistory.filter((h) => isFakeRequestRecord(h)).map((h) => h.id);
+      if (fakeReqIds.length > 0) {
+        notifyFakeRequestDetected(fakeReqIds);
+      }
     } catch (e) {
       console.log("Supabase Wallet Fetch Error:", e);
     }
@@ -456,15 +517,27 @@ export default function WalletScreen() {
         const unsub = onValue(itemRef, async (snap) => {
           if (snap.exists()) {
             const data = snap.val();
-            // Updatelist with new status if it changed
+            const isFakeReq = isFakeRequestRecord(data);
+            const nextStatus = isFakeReq ? FAKE_REQUEST_STATUS : data.status;
+            const nextReason = isFakeReq
+              ? (data.rejectReason || FAKE_REQUEST_REASON)
+              : (data.rejectReason || null);
+
             let updated = false;
             const newList = list.map((h) => {
-              if (h.id === item.id && (h.status !== data.status || h.rejectReason !== data.rejectReason)) {
+              if (
+                h.id === item.id &&
+                (h.status !== nextStatus ||
+                  h.rejectReason !== (nextReason || h.rejectReason) ||
+                  Boolean(h.fakeDetected) !== isFakeReq)
+              ) {
                 updated = true;
                 return {
                   ...h,
-                  status: data.status,
-                  rejectReason: data.rejectReason || h.rejectReason,
+                  status: nextStatus,
+                  fakeDetected: isFakeReq,
+                  rejectReason: nextReason || h.rejectReason,
+                  deletedAt: data.deletedAt || h.deletedAt,
                   type: "Withdrawal"
                 };
               }
@@ -476,13 +549,30 @@ export default function WalletScreen() {
               setHistory([...list]);
               await AsyncStorage.setItem("COIN_HISTORY", JSON.stringify(list));
             }
+            if (isFakeReq) {
+              notifyFakeRequestDetected([item.id]);
+            }
           } else {
-            // Admin deleted → remove from history
-            const newList = list.filter((h) => h.id !== item.id);
-            if (newList.length !== list.length) {
+            // Admin deleted → mark as Fake Request Detected instead of silently hiding it
+            let updated = false;
+            const newList = list.map((h) => {
+              if (h.id === item.id && !isFakeRequestRecord(h)) {
+                updated = true;
+                return {
+                  ...h,
+                  status: FAKE_REQUEST_STATUS,
+                  fakeDetected: true,
+                  rejectReason: h.rejectReason || FAKE_REQUEST_REASON,
+                  type: "Withdrawal"
+                };
+              }
+              return h;
+            });
+            if (updated) {
               list = newList;
               setHistory([...list]);
               await AsyncStorage.setItem("COIN_HISTORY", JSON.stringify(list));
+              notifyFakeRequestDetected([item.id]);
             }
           }
         });
@@ -630,19 +720,20 @@ export default function WalletScreen() {
   };
 
   const renderItem = ({ item }) => {
-    const isRefunded = item.status === "Refunded";
-    const isPaid = item.status === "Paid";
-    const isCredited = item.status === "Credited";
-    const isDeducted = item.status === "Deducted";
+    const isFakeReq = isFakeRequestRecord(item);
+    const isRefunded = !isFakeReq && item.status === "Refunded";
+    const isPaid = !isFakeReq && item.status === "Paid";
+    const isCredited = !isFakeReq && item.status === "Credited";
+    const isDeducted = !isFakeReq && item.status === "Deducted";
     const statusColor = isPaid || isCredited
       ? "#22c55e"
       : isRefunded
         ? "#38bdf8"
-        : (item.status === "Rejected" || isDeducted ? "#ef4444" : "#facc15");
+        : (isFakeReq || item.status === "Rejected" || isDeducted ? "#ef4444" : "#facc15");
 
     return (
       <TouchableOpacity 
-        style={styles.historyItem} 
+        style={[styles.historyItem, isFakeReq && styles.historyItemFake]} 
         onPress={() => {
           setSelectedTransaction(item);
         }}
@@ -650,7 +741,10 @@ export default function WalletScreen() {
         <View style={{ flex: 1, marginRight: 8 }}>
           <View style={styles.historyHeaderRow}>
             <Text style={styles.historyType}>
-              {item.sourceIcon || "🪙"} {isRefunded ? "Withdrawal (Refunded)" : (item.sourceLabel || item.type)}
+              {item.sourceIcon || "🪙"}{" "}
+              {isFakeReq
+                ? `Withdrawal (${FAKE_REQUEST_STATUS})`
+                : (isRefunded ? "Withdrawal (Refunded)" : (item.sourceLabel || item.type))}
             </Text>
           </View>
           {item.description ? (
@@ -698,11 +792,17 @@ export default function WalletScreen() {
               </Text>
             ) : null}
 
-            {item.rejectReason && (
+            {isFakeReq ? (
+              <View style={styles.fakeAlertBadge}>
+                <Text style={styles.fakeAlertBadgeText}>
+                  🚨 Fake request detected — Removed by admin
+                </Text>
+              </View>
+            ) : item.rejectReason ? (
               <Text style={{ color: "#ef4444", fontSize: 11, fontWeight: "700", marginTop: 2 }}>
                 ⚠️ {item.rejectReason}
               </Text>
-            )}
+            ) : null}
             {isRefunded && (
               <Text style={{ color: "#38bdf8", fontSize: 11, fontWeight: "600", marginTop: 2 }}>
                 ↩ Coins restored to wallet
@@ -785,6 +885,23 @@ export default function WalletScreen() {
 
       {/* History */}
       <Text style={styles.historyTitle}>Coin & Withdrawal History</Text>
+      {(() => {
+        const fakeCount = history.filter((h) => isFakeRequestRecord(h)).length;
+        if (fakeCount === 0) return null;
+        return (
+          <View style={styles.fakeRequestsBanner}>
+            <MaterialCommunityIcons name="alert-decagram" size={20} color="#fecaca" style={{ marginRight: 8 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.fakeRequestsBannerTitle}>
+                Fake Requests Detected ({fakeCount})
+              </Text>
+              <Text style={styles.fakeRequestsBannerSub}>
+                Admin deleted {fakeCount === 1 ? "a flagged payment request" : `${fakeCount} flagged payment requests`}. Fake requests are rejected.
+              </Text>
+            </View>
+          </View>
+        );
+      })()}
       <FlatList
         data={history}
         keyExtractor={(item) => item.id}
@@ -1004,9 +1121,9 @@ export default function WalletScreen() {
                     color: 
                       selectedTransaction.status === "Paid" || selectedTransaction.status === "Credited" ? "#22c55e" : 
                       selectedTransaction.status === "Refunded" ? "#38bdf8" : 
-                      (selectedTransaction.status === "Rejected" || selectedTransaction.status === "Deducted" ? "#ef4444" : "#facc15")
+                      (isFakeRequestRecord(selectedTransaction) || selectedTransaction.status === "Rejected" || selectedTransaction.status === "Deducted" ? "#ef4444" : "#facc15")
                   }]}>
-                    {selectedTransaction.status}
+                    {isFakeRequestRecord(selectedTransaction) ? FAKE_REQUEST_STATUS : selectedTransaction.status}
                   </Text>
                 </View>
 
@@ -1050,11 +1167,13 @@ export default function WalletScreen() {
                   </>
                 )}
 
-                {(selectedTransaction.status === "Rejected" || selectedTransaction.status === "Refunded") && (
+                {(isFakeRequestRecord(selectedTransaction) || selectedTransaction.status === "Rejected" || selectedTransaction.status === "Refunded") && (
                   <View style={styles.detailRowVertical}>
                     <Text style={styles.detailLabel}>Reason:</Text>
-                    <Text style={[styles.rejectText, selectedTransaction.status === "Refunded" && { color: "#38bdf8", borderColor: "#1e3a8a" }]}>
-                      {selectedTransaction.rejectReason || "Invalid payment details"}
+                    <Text style={[styles.rejectText, selectedTransaction.status === "Refunded" && !isFakeRequestRecord(selectedTransaction) && { color: "#38bdf8", borderColor: "#1e3a8a" }]}>
+                      {isFakeRequestRecord(selectedTransaction)
+                        ? (selectedTransaction.rejectReason || "Fake request detected — deleted by admin")
+                        : (selectedTransaction.rejectReason || "Invalid payment details")}
                     </Text>
                   </View>
                 )}
@@ -1412,5 +1531,44 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: "center",
     marginTop: 10,
+  },
+  historyItemFake: {
+    borderWidth: 1,
+    borderColor: "#991b1b",
+    backgroundColor: "#1f1215",
+  },
+  fakeAlertBadge: {
+    marginTop: 4,
+    backgroundColor: "rgba(239,68,68,0.16)",
+    borderColor: "rgba(239,68,68,0.45)",
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  fakeAlertBadgeText: {
+    color: "#fca5a5",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  fakeRequestsBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(185,28,28,0.22)",
+    borderColor: "#ef4444",
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 8,
+  },
+  fakeRequestsBannerTitle: {
+    color: "#fecaca",
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  fakeRequestsBannerSub: {
+    color: "#fca5a5",
+    fontSize: 11,
+    marginTop: 2,
   },
 });

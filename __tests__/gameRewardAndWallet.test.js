@@ -1,6 +1,9 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { rewardCompletedGame } from '../src/services/gameService';
+import {
+  rewardCompletedGame,
+  showGameCompletionAdAndReward,
+} from '../src/services/gameService';
 import WalletScreen from '../src/screens/WalletScreen';
 
 const mockUpdate = jest.fn();
@@ -9,6 +12,9 @@ const mockSelect = jest.fn();
 const mockDbRefUpdate = jest.fn(async () => {});
 const mockDbRefOnce = jest.fn();
 const mockAtomicRewardCoins = jest.fn();
+const mockShowRewardedAd = jest.fn();
+const mockIsInterstitialLoaded = jest.fn(() => false);
+const mockShowInterstitialAd = jest.fn((cb) => cb && cb(false));
 const mockGetSession = jest.fn(async () => ({
   data: { session: { user: { id: 'user-game-1', email: 'player@example.com' } } },
 }));
@@ -23,6 +29,15 @@ jest.mock('@react-navigation/native', () => ({
 
 jest.mock('../src/ads/AppOpenManager', () => ({
   showAppOpenAd: jest.fn(),
+}));
+
+jest.mock('../src/ads/RewardedAdManager', () => ({
+  showRewardedAd: (...args) => mockShowRewardedAd(...args),
+}));
+
+jest.mock('../src/ads/InterstitialAdManager', () => ({
+  isInterstitialLoaded: (...args) => mockIsInterstitialLoaded(...args),
+  showInterstitialAd: (...args) => mockShowInterstitialAd(...args),
 }));
 
 jest.mock('../src/components/AdmobBannerCard', () => () => null);
@@ -131,18 +146,17 @@ describe('Game rewards & Wallet history', () => {
     );
   });
 
-  test('rewardCompletedGame syncs profiles when Firebase balance exceeds RPC newBalance without .catch TypeError', async () => {
+  test('rewardCompletedGame fails gracefully without direct profile writes when RPC fails', async () => {
     mockAtomicRewardCoins.mockResolvedValueOnce({
-      success: true,
-      newBalance: 52, // slightly behind Firebase 50 + 5 = 55
-      txLogged: true,
+      success: false,
+      error: 'Server reward verification failed.',
     });
 
     const res = await rewardCompletedGame({ gameId: 'sequence', gameTitle: 'Neon Pattern' });
 
-    expect(res.rewarded).toBe(true);
-    expect(res.newBalance).toBe(55);
-    expect(mockUpdate).toHaveBeenCalledWith('profiles', { wallet_balance: 55 }, 'id', 'user-game-1');
+    expect(res.rewarded).toBe(false);
+    expect(res.reason).toBe('error');
+    expect(mockUpdate).not.toHaveBeenCalled();
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
@@ -182,6 +196,96 @@ describe('Game rewards & Wallet history', () => {
     expect(renderedText).toContain('Play Games Reward');
     expect(renderedText).toContain('Game Complete: Neon Pattern (+5 Coins)');
     expect(renderedText).toContain('+5');
+
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  test('showGameCompletionAdAndReward does NOT add coins when no ad is available', async () => {
+    mockIsInterstitialLoaded.mockReturnValue(false);
+    mockShowRewardedAd.mockImplementationOnce((_onReward, onNoAds) => {
+      onNoAds?.();
+    });
+
+    const onStatus = jest.fn();
+    showGameCompletionAdAndReward({
+      gameId: 'memory',
+      gameTitle: 'Memory Match',
+      onStatus,
+    });
+    await Promise.resolve();
+
+    expect(mockAtomicRewardCoins).not.toHaveBeenCalled();
+    expect(onStatus).toHaveBeenCalledWith(
+      expect.stringContaining('No ads available'),
+      expect.objectContaining({ rewarded: false, reason: 'no_ad' })
+    );
+  });
+
+  test('showGameCompletionAdAndReward credits coins only after a real rewarded ad plays', async () => {
+    mockAtomicRewardCoins.mockResolvedValueOnce({
+      success: true,
+      newBalance: 60,
+      txLogged: true,
+    });
+    mockShowRewardedAd.mockImplementationOnce((onReward, _onNoAds, onClosed) => {
+      onReward?.({ amount: 1 });
+      onClosed?.(true);
+    });
+
+    const onStatus = jest.fn();
+    showGameCompletionAdAndReward({
+      gameId: 'memory',
+      gameTitle: 'Memory Match',
+      onStatus,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(mockAtomicRewardCoins).toHaveBeenCalledWith(5, 'Game Complete: Memory Match (+5 Coins)');
+    expect(onStatus).toHaveBeenCalledWith(
+      '+5 Coins added to your wallet!',
+      expect.objectContaining({ rewarded: true, coinsAdded: 5, newBalance: 60 })
+    );
+  });
+
+  test('WalletScreen renders Quiz Penalty (Wrong) row with Deducted status', async () => {
+    mockSelect.mockImplementation((table) => {
+      if (table === 'profiles') {
+        return { data: { wallet_balance: 72, display_name: 'Tester', country: 'India' }, error: null };
+      }
+      if (table === 'wallet_transactions') {
+        return {
+          data: [
+            {
+              id: 'tx-quiz-pen-1',
+              transaction_type: 'Quiz Penalty',
+              amount: -1,
+              balance_after: 72,
+              description: 'Quiz Wrong Answer (-1 Coins) • Genetics',
+              created_at: new Date().toISOString(),
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    let renderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<WalletScreen />);
+    });
+
+    const renderedText = renderer.root
+      .findAllByType(require('react-native').Text)
+      .map((t) => (Array.isArray(t.props.children) ? t.props.children.join('') : String(t.props.children ?? '')))
+      .join(' | ');
+
+    expect(renderedText).toContain('Quiz Penalty (Wrong)');
+    expect(renderedText).toContain('Quiz Wrong Answer (-1 Coins) • Genetics');
+    expect(renderedText).toContain('Deducted');
+    expect(renderedText).toContain('-1');
 
     await ReactTestRenderer.act(async () => {
       renderer.unmount();

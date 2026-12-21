@@ -18,7 +18,9 @@ import { BannerAd, BannerAdSize } from "react-native-google-mobile-ads";
 import { ADMOB_BANNER_ID } from "@env";
 import AdmobBannerCard from "../components/AdmobBannerCard";
 import { supabase } from "../config/supabase";
-import { preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
+import { getRewardedAdHealth, preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
+import { isInterstitialLoaded, loadInterstitialAd } from "../ads/InterstitialAdManager";
+import { getLastAdBlockerStatus } from "../services/adBlockerDetectionService";
 import { fakeBack } from "../components/FackBack";
 import {
     getQuizConfig,
@@ -353,6 +355,8 @@ export default function QuizScreen({ navigation, route }) {
     const [walletBalance, setWalletBalance] = useState(0);
     const [coinFeedback, setCoinFeedback] = useState(null); // { text: "-1", color: "#ef4444" }
     const [showResultModal, setShowResultModal] = useState(false);
+    const [bannerLoaded, setBannerLoaded] = useState(false);
+    const [noAdRewardNotice, setNoAdRewardNotice] = useState(false);
 
     // Admin Controlled Settings State
     const [rewardPoints, setRewardPoints] = useState(2);
@@ -403,6 +407,7 @@ export default function QuizScreen({ navigation, route }) {
     useEffect(() => {
         fetchWalletBalance();
         preloadRewardedAds();
+        loadInterstitialAd();
         loadOpenTdbAndAdminConfig();
 
         // Realtime Firebase Listener for Admin changes
@@ -612,9 +617,9 @@ export default function QuizScreen({ navigation, route }) {
                 currentBal = parseFloat(data?.wallet_balance || 0);
             }
 
-            // 🛡️ Atomic Points Adjustment with c50e000 fallback
+            // 🛡️ Atomic Points Adjustment strictly via Server RPCs
             const categoryLabel = currentCategory?.shortTitle || "Quiz";
-            let newBal = Math.max(0, currentBal + pointsChange);
+            let newBal = currentBal;
             let txAlreadyLogged = false;
             if (pointsChange > 0) {
                 const { atomicRewardCoins } = require("../services/supabaseService");
@@ -622,32 +627,24 @@ export default function QuizScreen({ navigation, route }) {
                     pointsChange,
                     `Quiz Correct (+${pointsChange} Coins) • ${categoryLabel}`
                 );
-                const parsedRpcBal = parseFloat(rewardRes.newBalance);
-                newBal = rewardRes.success && Number.isFinite(parsedRpcBal)
-                    ? Math.max(currentBal + pointsChange, parsedRpcBal)
-                    : Math.max(0, currentBal + pointsChange);
-                txAlreadyLogged = Boolean(rewardRes.txLogged);
-                if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBal) {
-                    try {
-                        await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
-                    } catch {}
+                if (!rewardRes.success) {
+                    console.warn("Quiz reward sync error:", rewardRes.error);
+                    return;
                 }
+                newBal = rewardRes.newBalance;
+                txAlreadyLogged = true;
             } else if (pointsChange < 0) {
                 const { atomicQuizPenalty } = require("../services/supabaseService");
                 const penaltyRes = await atomicQuizPenalty(
                     Math.abs(pointsChange),
                     `Quiz Wrong Answer (-${Math.abs(pointsChange)} Coins) • ${categoryLabel}`
                 );
-                const parsedPenaltyBal = parseFloat(penaltyRes.newBalance);
-                newBal = penaltyRes.success && Number.isFinite(parsedPenaltyBal)
-                    ? Math.min(Math.max(0, currentBal + pointsChange), parsedPenaltyBal)
-                    : Math.max(0, currentBal + pointsChange);
-                txAlreadyLogged = Boolean(penaltyRes.txLogged);
-                if (!penaltyRes.success || (Number.isFinite(parsedPenaltyBal) ? parsedPenaltyBal : -1) !== newBal) {
-                    try {
-                        await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id);
-                    } catch {}
+                if (!penaltyRes.success) {
+                    console.warn("Quiz penalty sync error:", penaltyRes.error);
+                    return;
                 }
+                newBal = penaltyRes.newBalance;
+                txAlreadyLogged = true;
             }
 
             // 2. Firebase sync with atomic transaction
@@ -698,15 +695,34 @@ export default function QuizScreen({ navigation, route }) {
 
         const isCorrect = index === currentQuestion.correctIndex;
         if (isCorrect) {
-            // Correct answer: +rewardPoints (Green)
+            const adBlockStatus = getLastAdBlockerStatus();
+            const rewardHealth = getRewardedAdHealth();
+            const hasAdsReady =
+                !adBlockStatus?.blocked &&
+                !adBlockStatus?.isOffline &&
+                (rewardHealth.queueCount > 0 ||
+                    isInterstitialLoaded() ||
+                    (bannerLoaded && rewardHealth.consecutiveErrors === 0));
+
             setScore((prev) => prev + 1);
             setCorrectCount((prev) => prev + 1);
-            setSessionPoints((prev) => prev + rewardPoints);
-            updateWalletPoints(rewardPoints);
-            setCoinFeedback({ text: `+${rewardPoints}`, color: "#22c55e" });
-            setTimeout(() => setCoinFeedback(null), 2500);
+
+            if (!hasAdsReady) {
+                setNoAdRewardNotice(true);
+                setCoinFeedback({ text: "No Ads (+0)", color: "#94a3b8" });
+                setTimeout(() => setCoinFeedback(null), 2500);
+                loadInterstitialAd();
+            } else {
+                // Correct answer: +rewardPoints (Green)
+                setNoAdRewardNotice(false);
+                setSessionPoints((prev) => prev + rewardPoints);
+                updateWalletPoints(rewardPoints);
+                setCoinFeedback({ text: `+${rewardPoints}`, color: "#22c55e" });
+                setTimeout(() => setCoinFeedback(null), 2500);
+            }
         } else {
             // Wrong answer: -penaltyPoints (Red)
+            setNoAdRewardNotice(false);
             setWrongCount((prev) => prev + 1);
             setSessionPoints((prev) => prev - penaltyPoints);
             updateWalletPoints(-penaltyPoints);
@@ -743,6 +759,7 @@ export default function QuizScreen({ navigation, route }) {
         setCurrentQuestionIndex(0);
         setSelectedOption(null);
         setIsAnswered(false);
+        setNoAdRewardNotice(false);
         setScore(0);
         setCorrectCount(0);
         setWrongCount(0);
@@ -757,6 +774,7 @@ export default function QuizScreen({ navigation, route }) {
         setCurrentQuestionIndex(0);
         setSelectedOption(null);
         setIsAnswered(false);
+        setNoAdRewardNotice(false);
         setScore(0);
         setCorrectCount(0);
         setWrongCount(0);
@@ -984,12 +1002,21 @@ export default function QuizScreen({ navigation, route }) {
                                 </Text>
                             </View>
                             {selectedOption === currentQuestion.correctIndex ? (
-                                <View style={styles.factBadgeSuccess}>
-                                    <MaterialCommunityIcons name="plus-circle" size={13} color="#4ade80" style={{ marginRight: 3 }} />
-                                    <Text style={styles.factBadgeSuccessText}>
-                                        +{rewardPoints} {rewardPoints === 1 ? "Coin" : "Coins"} Added!
-                                    </Text>
-                                </View>
+                                noAdRewardNotice ? (
+                                    <View style={styles.factBadgeTimeout}>
+                                        <MaterialCommunityIcons name="alert-circle-outline" size={13} color="#facc15" style={{ marginRight: 3 }} />
+                                        <Text style={styles.factBadgeTimeoutText}>
+                                            0 Coins (No Ads Showing)
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    <View style={styles.factBadgeSuccess}>
+                                        <MaterialCommunityIcons name="plus-circle" size={13} color="#4ade80" style={{ marginRight: 3 }} />
+                                        <Text style={styles.factBadgeSuccessText}>
+                                            +{rewardPoints} {rewardPoints === 1 ? "Coin" : "Coins"} Added!
+                                        </Text>
+                                    </View>
+                                )
                             ) : selectedOption === -1 ? (
                                 <View style={styles.factBadgeTimeout}>
                                     <MaterialCommunityIcons name="shield-check" size={13} color="#facc15" style={{ marginRight: 3 }} />
@@ -1065,7 +1092,11 @@ export default function QuizScreen({ navigation, route }) {
 
             {/* BOTTOM ADMOB BANNER */}
             <View style={styles.bannerWrapper}>
-                <AdmobBannerCard asCard={false} />
+                <AdmobBannerCard
+                    asCard={false}
+                    onAdLoaded={() => setBannerLoaded(true)}
+                    onAdFailedToLoad={() => setBannerLoaded(false)}
+                />
             </View>
 
             {/* RESULTS MODAL */}

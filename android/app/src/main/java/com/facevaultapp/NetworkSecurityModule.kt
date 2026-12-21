@@ -22,6 +22,9 @@ class NetworkSecurityModule(reactContext: ReactApplicationContext) :
 
     override fun getName(): String = "NetworkSecurityModule"
 
+    override fun getConstants(): Map<String, Any> =
+        mapOf("isDebugBuild" to BuildConfig.DEBUG)
+
     private fun emitNetworkChanged() {
         try {
             if (reactApplicationContext.hasActiveReactInstance()) {

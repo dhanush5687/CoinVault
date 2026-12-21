@@ -20,6 +20,15 @@ let retryTimeoutId = null;
 
 export const isInterstitialLoaded = () => Boolean(isLoaded && interstitialAd);
 
+export const recoverInterstitialAdOnNetworkChange = () => {
+    retryAttempts = 0;
+    if (retryTimeoutId) {
+        clearTimeout(retryTimeoutId);
+        retryTimeoutId = null;
+    }
+    loadInterstitialAd();
+};
+
 export const loadInterstitialAd = () => {
     if (isLoading || isLoaded) return;
 
@@ -62,6 +71,7 @@ export const loadInterstitialAd = () => {
         interstitialAd.addAdEventListener(AdEventType.ERROR, (err) => {
             isLoaded = false;
             isLoading = false;
+            interstitialAd = null;
             console.log("❌ AdMob: Live Interstitial Error:", err.message);
             reportAdHostNetworkError(err?.message || err);
 

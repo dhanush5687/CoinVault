@@ -127,40 +127,16 @@ export default function WatchScreen({ navigation }) {
             const reward = 10;
             const database = require("@react-native-firebase/database").default;
 
-            // Read latest balance from Firebase / Supabase before crediting so coins are never overwritten
-            let baseBalance = coins;
-            try {
-                const walletSnap = await database().ref(`/wallets/${user.id}/balance`).once("value");
-                if (walletSnap.exists() && walletSnap.val() !== null && walletSnap.val() !== undefined) {
-                    baseBalance = parseFloat(walletSnap.val()) || 0;
-                } else {
-                    const { data: prof } = await supabase
-                        .from("profiles")
-                        .select("wallet_balance")
-                        .eq("id", user.id)
-                        .single();
-                    if (prof) baseBalance = parseFloat(prof.wallet_balance) || 0;
-                }
-            } catch (_) {}
-
-            // 🛡️ Atomic Reward via Supabase with c50e000 fallback
+            // 🛡️ Atomic Reward via Server RPC (no direct client wallet_balance writes)
             const { atomicRewardCoins } = require("../services/supabaseService");
             const rewardRes = await atomicRewardCoins(reward, "Watched rewarded ad");
-            const expectedBalance = baseBalance + reward;
-            const parsedRpcBal = parseFloat(rewardRes.newBalance);
-            const newBalance = rewardRes.success && Number.isFinite(parsedRpcBal)
-                ? Math.max(expectedBalance, parsedRpcBal)
-                : expectedBalance;
 
-            // Keep Supabase profile synced if RPC failed or Firebase held a higher balance
-            if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBalance) {
-                try {
-                    await supabase
-                        .from("profiles")
-                        .update({ wallet_balance: newBalance })
-                        .eq("id", user.id);
-                } catch {}
+            if (!rewardRes.success) {
+                Alert.alert("Sync Issue", rewardRes.error || "Failed to credit coins to server.");
+                return;
             }
+
+            const newBalance = parseFloat(rewardRes.newBalance) || 0;
 
             // Sync read-only mirror to Firebase (for Wallet & Admin Panel display)
             try {

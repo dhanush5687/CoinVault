@@ -31,6 +31,12 @@ import {
 } from "../services/gameService";
 import { formatScreenTime, getLocalDateKey } from "../services/screenTimeService";
 import {
+    FAKE_REQUEST_REASON,
+    FAKE_REQUEST_STATUS,
+    isFakeRequestRecord,
+    isPayPalRequest,
+} from "../utils/paymentRequestHelpers";
+import {
     clearAdminSession,
     subscribeAdminSessionDisplacement,
 } from "../services/adminSessionService";
@@ -1069,7 +1075,7 @@ export default function AdminPanelScreen({ navigation }) {
                 });
                 Alert.alert("Success", "Message updated");
             } else if (modalType === "utr") {
-                const isPayPal = currentEditItem?.paymentMethod === "PayPal" || (currentEditItem?.upi && currentEditItem?.upi.toLowerCase().includes("paypal"));
+                const isPayPal = isPayPalRequest(currentEditItem);
                 const nowIso = new Date().toISOString();
                 const nowTimestamp = Date.now();
                 // Mark as Paid with UTR / PayPal Transaction ID and update timestamp for instant top-of-list display
@@ -1185,7 +1191,7 @@ export default function AdminPanelScreen({ navigation }) {
     };
 
     const handleMarkAsPaid = (item) => {
-        const isPayPal = item.paymentMethod === "PayPal" || (item.upi && item.upi.toLowerCase().includes("paypal")) || (item.upi && item.upi.includes("@") && !item.upi.toLowerCase().includes("ok") && !item.upi.toLowerCase().includes("upi") && !item.upi.toLowerCase().includes("paytm"));
+        const isPayPal = isPayPalRequest(item);
         const title = isPayPal ? "Enter PayPal Transaction ID" : "Enter UPI UTR ID";
         handleOpenModal("utr", title, "", item);
     };
@@ -1195,21 +1201,58 @@ export default function AdminPanelScreen({ navigation }) {
     };
 
     const handleDeleteRequest = (item) => {
-        Alert.alert("Delete Request", "Remove this withdrawal record?", [
-            { text: "Cancel", style: "cancel" },
-            {
-                text: "Delete",
-                style: "destructive",
-                onPress: async () => {
-                    try {
-                        await database().ref(`/withdraw_requests/${item.id}`).remove();
-                        fetchData();
-                    } catch (e) {
-                        Alert.alert("Error", "Delete failed");
+        Alert.alert(
+            "Delete Payment Request",
+            "Delete this payment request? User will see \"Fake Request Detected\" in their wallet.",
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Delete",
+                    style: "destructive",
+                    onPress: async () => {
+                        try {
+                            const nowIso = new Date().toISOString();
+                            const nowTimestamp = Date.now();
+                            const { userCurrentBalance, userImage, ...cleanItemMeta } = item || {};
+
+                            await database().ref(`/withdraw_requests/${item.id}`).update({
+                                status: "FakeDetected",
+                                deletedByAdmin: true,
+                                fakeDetected: true,
+                                rejectReason: FAKE_REQUEST_REASON,
+                                deletedAt: nowIso,
+                                lastUpdated: nowTimestamp,
+                                updatedAt: nowIso,
+                            });
+
+                            const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id);
+                            if (isUUID) {
+                                await supabase
+                                    .from("wallet_transactions")
+                                    .update({
+                                        metadata: {
+                                            ...cleanItemMeta,
+                                            status: "FakeDetected",
+                                            deletedByAdmin: true,
+                                            fakeDetected: true,
+                                            rejectReason: FAKE_REQUEST_REASON,
+                                            deletedAt: nowIso,
+                                            lastUpdated: nowTimestamp,
+                                            updatedAt: nowIso,
+                                        },
+                                    })
+                                    .eq("id", item.id);
+                            }
+
+                            Alert.alert("Deleted", "Payment request removed and flagged to user as Fake Request Detected.");
+                            fetchData();
+                        } catch (e) {
+                            Alert.alert("Error", "Delete failed: " + (e?.message || "Unknown error"));
+                        }
                     }
                 }
-            }
-        ]);
+            ]
+        );
     };
 
     const handleUnblockDevice = async (userItem) => {
@@ -1637,11 +1680,11 @@ export default function AdminPanelScreen({ navigation }) {
                 </View>
                 <View style={{ alignItems: "flex-end" }}>
                     <Text style={styles.amount}>
-                        {item.paymentMethod === "PayPal" || item.currency === "USD"
+                        {isPayPalRequest(item)
                             ? `$${item.usdAmount || (item.rupees * (0.48 / 45)).toFixed(2)} USD`
                             : `₹${item.rupees}`}
                     </Text>
-                    {(item.paymentMethod === "PayPal" || item.currency === "USD") && (
+                    {isPayPalRequest(item) && (
                         <Text style={{ color: "#94a3b8", fontSize: 11, fontWeight: "600" }}>
                             (₹{item.rupees})
                         </Text>
@@ -1659,7 +1702,7 @@ export default function AdminPanelScreen({ navigation }) {
             </View>
 
             {(() => {
-                const isPayPal = item.paymentMethod === "PayPal" || (item.upi && item.upi.toLowerCase().includes("paypal")) || (item.upi && item.upi.includes("@") && !item.upi.toLowerCase().includes("ok") && !item.upi.toLowerCase().includes("upi") && !item.upi.toLowerCase().includes("paytm"));
+                const isPayPal = isPayPalRequest(item);
                 return (
                     <View style={styles.infoLine}>
                         <View style={{ flexDirection: "row", alignItems: "center", flex: 1, marginRight: 8 }}>
@@ -1683,7 +1726,7 @@ export default function AdminPanelScreen({ navigation }) {
             {item.utrId ? (
                 <View style={styles.infoLine}>
                     <Text style={[styles.detail, { color: "#38bdf8", fontWeight: "600" }]}>
-                        {(item.paymentMethod === "PayPal" || item.upi?.toLowerCase().includes("paypal")) ? "PayPal Trans ID: " : "UTR ID: "}
+                        {isPayPalRequest(item) ? "PayPal Trans ID: " : "UTR ID: "}
                         {item.utrId}
                     </Text>
                     <TouchableOpacity onPress={() => copyToClipboard(item.utrId, "Confirmation ID")}>
@@ -2875,7 +2918,7 @@ export default function AdminPanelScreen({ navigation }) {
                             style={styles.modalInput}
                             placeholder={
                                 modalType === "utr"
-                                    ? ((currentEditItem?.paymentMethod === "PayPal" || currentEditItem?.upi?.toLowerCase().includes("paypal"))
+                                    ? (isPayPalRequest(currentEditItem)
                                         ? "Enter PayPal Transaction ID (e.g. 9AB12345CD)"
                                         : "Enter 12-digit UPI UTR number (e.g. 405812345678)")
                                     : "Enter value..."
@@ -3202,8 +3245,10 @@ export default function AdminPanelScreen({ navigation }) {
                                 ) : (
                                     selectedUserForFraud.withdrawals.map((w, index) => {
                                         const isPaid = w.status === "Paid";
-                                        const isPending = w.status === "Pending";
+                                        const isFakeReq = isFakeRequestRecord(w);
+                                        const isPending = !isFakeReq && w.status === "Pending";
                                         const statusColor = isPaid ? "#10b981" : (isPending ? "#f59e0b" : "#ef4444");
+                                        const wPayPal = isPayPalRequest(w);
 
                                         return (
                                             <View key={w.id || index} style={styles.fraudHistoryCard}>
@@ -3216,7 +3261,7 @@ export default function AdminPanelScreen({ navigation }) {
                                                     </View>
                                                     <View style={[styles.fraudStatusBadge, { backgroundColor: `${statusColor}22`, borderColor: statusColor }]}>
                                                         <Text style={[styles.fraudStatusText, { color: statusColor }]}>
-                                                            {w.status || "Pending"}
+                                                            {isFakeReq ? FAKE_REQUEST_STATUS : (w.status || "Pending")}
                                                         </Text>
                                                     </View>
                                                 </View>
@@ -3224,7 +3269,7 @@ export default function AdminPanelScreen({ navigation }) {
                                                 <View style={styles.divider} />
 
                                                 <View style={styles.infoLine}>
-                                                    <Text style={styles.detail}>Payout To:</Text>
+                                                    <Text style={styles.detail}>{wPayPal ? "PayPal ID:" : "UPI ID:"}</Text>
                                                     <Text style={[styles.detail, { color: "#fff", fontWeight: "bold", flex: 1, textAlign: "right" }]}>
                                                         {w.upi || "N/A"}
                                                     </Text>

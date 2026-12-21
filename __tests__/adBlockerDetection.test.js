@@ -93,6 +93,17 @@ describe('adBlockerDetectionService & AdBlockerModal', () => {
     expect(blockedStatus.blocked).toBe(true);
     expect(blockedStatus.isOffline).toBe(false);
 
+    // Partial failure (e.g. only doubleclick fails while pagead2 is reachable & no VPN/DNS) -> not blocked
+    global.fetch.mockImplementation(async (url) => {
+      if (url.includes('clients3.google.com') || url.includes('pagead2.googlesyndication.com')) {
+        return { ok: true, status: 204 };
+      }
+      throw new TypeError('Network request failed');
+    });
+
+    const partialStatus = await checkAdBlockerStatus({ forceProbe: true });
+    expect(partialStatus.blocked).toBe(false);
+
     // Offline (control probe also fails) -> do not accuse user of ad blocker
     global.fetch.mockImplementation(async () => {
       throw new TypeError('Network request failed');

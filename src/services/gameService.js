@@ -2,6 +2,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import database from "@react-native-firebase/database";
 import { supabase } from "../config/supabase";
 import { atomicRewardCoins } from "./supabaseService";
+import { showRewardedAd } from "../ads/RewardedAdManager";
+import { isInterstitialLoaded, showInterstitialAd } from "../ads/InterstitialAdManager";
 
 export const GAME_DEFINITIONS = [
   {
@@ -198,42 +200,18 @@ export const rewardCompletedGame = async ({ gameId, gameTitle }) => {
       };
     }
 
-    let baseBalance = 0;
-    try {
-      const walletSnap = await database().ref(`/wallets/${user.id}/balance`).once("value");
-      if (walletSnap.exists() && walletSnap.val() !== null && walletSnap.val() !== undefined) {
-        baseBalance = parseFloat(walletSnap.val()) || 0;
-      } else {
-        const { data: prof } = await supabase
-          .from("profiles")
-          .select("wallet_balance")
-          .eq("id", user.id)
-          .single();
-        if (prof) baseBalance = parseFloat(prof.wallet_balance) || 0;
-      }
-    } catch (_) {}
-
     const reasonText = `Game Complete: ${gameTitle} (+${reward} Coins)`;
     const rewardRes = await atomicRewardCoins(reward, reasonText);
-    const expectedBalance = baseBalance + reward;
-    const parsedRpcBal = parseFloat(rewardRes.newBalance);
-    const newBalance = rewardRes.success && Number.isFinite(parsedRpcBal)
-      ? Math.max(expectedBalance, parsedRpcBal)
-      : expectedBalance;
-
-    if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBalance) {
-      try {
-        const { error: profUpdErr } = await supabase
-          .from("profiles")
-          .update({ wallet_balance: newBalance })
-          .eq("id", user.id);
-        if (profUpdErr) {
-          console.warn("Game profile sync note:", profUpdErr.message || profUpdErr);
-        }
-      } catch (profErr) {
-        console.warn("Game profile sync note:", profErr?.message || profErr);
-      }
+    if (!rewardRes.success) {
+      return {
+        rewarded: false,
+        reason: "error",
+        message: rewardRes.error || "Could not credit coins right now.",
+      };
     }
+
+    const parsedRpcBal = parseFloat(rewardRes.newBalance);
+    const newBalance = Number.isFinite(parsedRpcBal) ? parsedRpcBal : reward;
 
     try {
       await database().ref(`/wallets/${user.id}`).update({
@@ -282,4 +260,61 @@ export const rewardCompletedGame = async ({ gameId, gameTitle }) => {
       message: "Could not credit coins right now.",
     };
   }
+};
+
+/**
+ * Plays a completion ad (Rewarded first, Interstitial fallback) and ONLY credits
+ * game coins if a real ad actually plays. If no ads show, no coins are added.
+ */
+export const showGameCompletionAdAndReward = ({ gameId, gameTitle, onStatus }) => {
+  let settled = false;
+  let rewardEarned = false;
+
+  const creditAfterVerifiedAd = async () => {
+    const rw = await rewardCompletedGame({ gameId, gameTitle });
+    onStatus?.(rw.message, rw);
+  };
+
+  const handleNoAdAvailable = () => {
+    if (isInterstitialLoaded()) {
+      showInterstitialAd((didShow) => {
+        if (didShow) {
+          void creditAfterVerifiedAd();
+        } else {
+          onStatus?.("No ads available right now — coins are only added when an ad shows.", {
+            rewarded: false,
+            reason: "no_ad",
+          });
+        }
+      });
+      return;
+    }
+    onStatus?.("No ads available right now — coins are only added when an ad shows.", {
+      rewarded: false,
+      reason: "no_ad",
+    });
+  };
+
+  showRewardedAd(
+    () => {
+      rewardEarned = true;
+    },
+    () => {
+      if (settled) return;
+      settled = true;
+      handleNoAdAvailable();
+    },
+    (rewardClaimed) => {
+      if (settled) return;
+      settled = true;
+      if (rewardEarned || rewardClaimed) {
+        void creditAfterVerifiedAd();
+      } else {
+        onStatus?.("Finish the ad to earn coins for completing this game.", {
+          rewarded: false,
+          reason: "ad_skipped",
+        });
+      }
+    }
+  );
 };

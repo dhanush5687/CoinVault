@@ -4,8 +4,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import AdmobBannerCard from "../../components/AdmobBannerCard";
-import { preloadRewardedAds, showRewardedAd } from "../../ads/RewardedAdManager";
-import { rewardCompletedGame } from "../../services/gameService";
+import { preloadRewardedAds } from "../../ads/RewardedAdManager";
+import { showGameCompletionAdAndReward } from "../../services/gameService";
 import useGameBackAd from "../../hooks/useGameBackAd";
 import useGameTapAd from "../../hooks/useGameTapAd";
 
@@ -72,13 +72,15 @@ export default function MathBlitzScreen({ navigation }) {
           }
           if (scoreRef.current > 0 && !hasClaimedRef.current) {
             hasClaimedRef.current = true;
-            rewardCompletedGame({ gameId: "math", gameTitle: "Math Blitz 45s" }).then((rw) => {
-              setRewardStatus(rw.message);
+            setRewardStatus("Watch completion ad to claim your coins...");
+            showGameCompletionAdAndReward({
+              gameId: "math",
+              gameTitle: "Math Blitz 45s",
+              onStatus: (msg) => setRewardStatus(msg),
             });
           } else if (scoreRef.current <= 0) {
             setRewardStatus("Answer at least 1 question correctly to earn wallet coins.");
           }
-          showRewardedAd(() => {}, () => {}, () => {});
           return 0;
         }
         return prev - 1;
