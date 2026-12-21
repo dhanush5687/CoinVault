@@ -25,3 +25,16 @@
 -keep class com.facebook.react.bridge.CatalystInstanceImpl { *; }
 -keep class com.facebook.react.bridge.WritableNativeMap { *; }
 -keep class com.facebook.react.bridge.WritableNativeArray { *; }
+-keep class * extends com.facebook.react.bridge.ReactContextBaseJavaModule { *; }
+-keep class * extends com.facebook.react.bridge.BaseJavaModule { *; }
+-keep class * implements com.facebook.react.ReactPackage { *; }
+-keepclassmembers class * {
+    @com.facebook.react.bridge.ReactMethod <methods>;
+}
+
+# App Native Modules & Activities (NetworkSecurityModule, VoiceModule, MainActivity, MainApplication)
+-keep class com.facevaultapp.** { *; }
+
+# HotUpdater OTA
+-keep class com.hotupdater.** { *; }
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault,*Annotation*,Signature,InnerClasses,EnclosingMethod
