@@ -519,7 +519,10 @@ export default function QuizScreen({ navigation, route }) {
 
     const fetchWalletBalance = async () => {
         try {
-            const { data: { user } } = await supabase.auth.getUser();
+            const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+            const user =
+                sessionData?.session?.user ||
+                (await supabase.auth.getUser().catch(() => ({ data: { user: null } }))).data?.user;
             if (!user) return;
 
             const database = require("@react-native-firebase/database").default;
@@ -543,7 +546,10 @@ export default function QuizScreen({ navigation, route }) {
     const updateWalletPoints = async (pointsChange) => {
         if (!pointsChange) return;
         try {
-            const { data: { user } } = await supabase.auth.getUser();
+            const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+            const user =
+                sessionData?.session?.user ||
+                (await supabase.auth.getUser().catch(() => ({ data: { user: null } }))).data?.user;
             if (!user) return;
 
             const database = require("@react-native-firebase/database").default;
@@ -561,9 +567,9 @@ export default function QuizScreen({ navigation, route }) {
                 currentBal = parseFloat(data?.wallet_balance || 0);
             }
 
-            // 🛡️ Atomic Points Adjustment via Server RPC (Finding 6)
+            // 🛡️ Atomic Points Adjustment with c50e000 fallback
             const categoryLabel = currentCategory?.shortTitle || "Quiz";
-            let newBal = currentBal;
+            let newBal = Math.max(0, currentBal + pointsChange);
             let txAlreadyLogged = false;
             if (pointsChange > 0) {
                 const { atomicRewardCoins } = require("../services/supabaseService");
@@ -571,24 +577,28 @@ export default function QuizScreen({ navigation, route }) {
                     pointsChange,
                     `Quiz Correct (+${pointsChange} Coins) • ${categoryLabel}`
                 );
-                if (!rewardRes.success) {
-                    console.warn("Quiz server reward note:", rewardRes.error);
-                    return;
-                }
-                newBal = parseFloat(rewardRes.newBalance) || (currentBal + pointsChange);
+                const parsedRpcBal = parseFloat(rewardRes.newBalance);
+                newBal = rewardRes.success && Number.isFinite(parsedRpcBal)
+                    ? Math.max(currentBal + pointsChange, parsedRpcBal)
+                    : Math.max(0, currentBal + pointsChange);
                 txAlreadyLogged = Boolean(rewardRes.txLogged);
+                if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBal) {
+                    await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id).catch(() => {});
+                }
             } else if (pointsChange < 0) {
                 const { atomicQuizPenalty } = require("../services/supabaseService");
                 const penaltyRes = await atomicQuizPenalty(
                     Math.abs(pointsChange),
                     `Quiz Wrong Answer (-${Math.abs(pointsChange)} Coins) • ${categoryLabel}`
                 );
-                if (!penaltyRes.success) {
-                    console.warn("Quiz server penalty note:", penaltyRes.error);
-                    return;
-                }
-                newBal = parseFloat(penaltyRes.newBalance) ?? Math.max(0, currentBal + pointsChange);
+                const parsedPenaltyBal = parseFloat(penaltyRes.newBalance);
+                newBal = penaltyRes.success && Number.isFinite(parsedPenaltyBal)
+                    ? Math.min(Math.max(0, currentBal + pointsChange), parsedPenaltyBal)
+                    : Math.max(0, currentBal + pointsChange);
                 txAlreadyLogged = Boolean(penaltyRes.txLogged);
+                if (!penaltyRes.success || (Number.isFinite(parsedPenaltyBal) ? parsedPenaltyBal : -1) !== newBal) {
+                    await supabase.from("profiles").update({ wallet_balance: newBal }).eq("id", user.id).catch(() => {});
+                }
             }
 
             // 2. Firebase sync with atomic transaction

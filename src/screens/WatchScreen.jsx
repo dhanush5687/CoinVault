@@ -143,15 +143,23 @@ export default function WatchScreen({ navigation }) {
                 }
             } catch (_) {}
 
-            // 🛡️ Server-Verified Atomic Reward (Finding 6)
+            // 🛡️ Atomic Reward via Supabase with c50e000 fallback
             const { atomicRewardCoins } = require("../services/supabaseService");
             const rewardRes = await atomicRewardCoins(reward, "Watched rewarded ad");
-            if (!rewardRes.success) {
-                Alert.alert("Reward Error", rewardRes.error || "Unable to verify reward right now. Please try again.");
-                return;
-            }
+            const expectedBalance = baseBalance + reward;
             const parsedRpcBal = parseFloat(rewardRes.newBalance);
-            const newBalance = Number.isFinite(parsedRpcBal) ? parsedRpcBal : (baseBalance + reward);
+            const newBalance = rewardRes.success && Number.isFinite(parsedRpcBal)
+                ? Math.max(expectedBalance, parsedRpcBal)
+                : expectedBalance;
+
+            // Keep Supabase profile synced if RPC failed or Firebase held a higher balance
+            if (!rewardRes.success || (Number.isFinite(parsedRpcBal) ? parsedRpcBal : 0) !== newBalance) {
+                await supabase
+                    .from("profiles")
+                    .update({ wallet_balance: newBalance })
+                    .eq("id", user.id)
+                    .catch(() => {});
+            }
 
             // Sync read-only mirror to Firebase (for Wallet & Admin Panel display)
             try {

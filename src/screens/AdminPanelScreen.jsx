@@ -1039,6 +1039,14 @@ export default function AdminPanelScreen({ navigation }) {
                     const supRes = await atomicAdminAdjustCoins(currentEditItem.id, newCoins, reasonText);
                     if (!supRes.success) {
                         console.error("Supabase Coin Sync Error:", supRes.error);
+                    } else if (!supRes.txLogged && delta !== 0) {
+                        await supabase.from("wallet_transactions").insert([{
+                            user_id: currentEditItem.id,
+                            transaction_type: delta > 0 ? "Admin Added" : "Admin Adjusted",
+                            amount: delta,
+                            balance_after: newCoins,
+                            description: delta > 0 ? `Admin added +${delta} coins` : `Admin adjusted ${delta} coins`,
+                        }]).catch(() => {});
                     }
                 } else {
                     console.log("Skipping Supabase Sync: Not a valid UUID");
@@ -1134,11 +1142,20 @@ export default function AdminPanelScreen({ navigation }) {
                 const isUUIDUser = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId);
                 if (isUUIDUser) {
                     const { atomicAdminAdjustCoins } = require("../services/supabaseService");
-                    await atomicAdminAdjustCoins(
+                    const refundRes = await atomicAdminAdjustCoins(
                         targetUserId,
                         newBalance,
                         `Withdrawal Refund: ${reasonDetail}`
                     );
+                    if (refundRes.success && !refundRes.txLogged) {
+                        await supabase.from("wallet_transactions").insert([{
+                            user_id: targetUserId,
+                            transaction_type: "Withdrawal Refund",
+                            amount: refundAmount,
+                            balance_after: newBalance,
+                            description: `Withdrawal Refund: ${reasonDetail}`,
+                        }]).catch(() => {});
+                    }
 
                     await supabase.from("wallet_transactions")
                         .update({
