@@ -689,10 +689,47 @@ export const isCurrentUserAdmin = async () => {
 export const atomicRewardCoins = async (amount, reason) => {
   try {
     const safeAmount = Math.min(Math.max(1, parseInt(amount, 10) || 1), 100);
-    const { data: rpcData, error: rpcErr } = await supabase.rpc('reward_user_coins', {
+    const cleanReason = String(reason || 'Reward').slice(0, 140);
+
+    let { data: rpcData, error: rpcErr } = await supabase.rpc('reward_user_coins', {
       p_amount: safeAmount,
-      p_reason: String(reason || 'Reward').slice(0, 140),
+      p_reason: cleanReason,
     });
+
+    const errText = String(rpcErr?.message || '').toLowerCase();
+    if (rpcErr && (errText.includes('authentication') || errText.includes('jwt'))) {
+      await supabase.auth.refreshSession().catch(() => {});
+      const retryAuth = await supabase.rpc('reward_user_coins', {
+        p_amount: safeAmount,
+        p_reason: cleanReason,
+      });
+      rpcData = retryAuth.data;
+      rpcErr = retryAuth.error;
+    }
+
+    if (rpcErr && String(rpcErr.message || '').toLowerCase().includes('profile not found')) {
+      const { data: sessData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      const uid = sessData?.session?.user?.id;
+      if (uid) {
+        await supabase
+          .from('profiles')
+          .upsert(
+            {
+              id: uid,
+              email: sessData.session.user.email || undefined,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'id', ignoreDuplicates: true }
+          )
+          .catch(() => {});
+        const retryProf = await supabase.rpc('reward_user_coins', {
+          p_amount: safeAmount,
+          p_reason: cleanReason,
+        });
+        rpcData = retryProf.data;
+        rpcErr = retryProf.error;
+      }
+    }
 
     if (rpcErr || !rpcData?.success) {
       throw new Error(rpcErr?.message || 'Server reward verification failed.');

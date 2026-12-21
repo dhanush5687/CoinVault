@@ -23,6 +23,7 @@ import {
 
 const LIVE_BANNER_ID = ADMOB_BANNER_ID || "ca-app-pub-2490251867268823/5116361111";
 import { preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
+import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 
 const { width } = Dimensions.get("window");
@@ -35,10 +36,18 @@ export default function WatchScreen({ navigation }) {
     const [isLoadingAd, setIsLoadingAd] = useState(false);
     const [noAdsVisible, setNoAdsVisible] = useState(false);
     const isClaimingRef = useRef(false);
+    const earnedThisAdRef = useRef(false);
+
+    const resolveSignedInUser = useCallback(async () => {
+        const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+        if (sessionData?.session?.user) return sessionData.session.user;
+        const { data: userData } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+        return userData?.user || null;
+    }, []);
 
     const getTodayKey = () => "WATCHED_ADS_" + new Date().toISOString().slice(0, 10);
 
-    const loadDailyQuota = async () => {
+    const loadDailyQuota = useCallback(async () => {
         try {
             const key = getTodayKey();
             const watchedStr = await AsyncStorage.getItem(key);
@@ -47,18 +56,11 @@ export default function WatchScreen({ navigation }) {
         } catch (_) {
             setRemainingAds(DAILY_MAX_ADS);
         }
-    };
-
-    // Load coins from Supabase & Firebase
-    useEffect(() => {
-        preloadRewardedAds();
-        fetchBalance();
-        loadDailyQuota();
     }, []);
 
-    const fetchBalance = async () => {
+    const fetchBalance = useCallback(async () => {
         try {
-            const { data: { user } } = await supabase.auth.getUser();
+            const user = await resolveSignedInUser();
             if (!user) return;
 
             // Load from Firebase
@@ -80,22 +82,33 @@ export default function WatchScreen({ navigation }) {
         } catch (e) {
             console.log("Balance Fetch Error:", e);
         }
-    };
+    }, [resolveSignedInUser]);
+
+    // Load coins from Supabase & Firebase
+    useEffect(() => {
+        preloadRewardedAds();
+        fetchBalance();
+        loadDailyQuota();
+    }, [fetchBalance, loadDailyQuota]);
 
     // Refresh balance & quota when user enters Watch & Earn (no AppOpen popup inside Watch & Earn)
     useFocusEffect(
         useCallback(() => {
             fetchBalance();
             loadDailyQuota();
-        }, [])
+        }, [fetchBalance, loadDailyQuota])
     );
 
     const earnCoins = async () => {
         if (isClaimingRef.current) return;
         isClaimingRef.current = true;
         try {
-            const { data: { user } } = await supabase.auth.getUser();
-            if (!user) return;
+            const user = await resolveSignedInUser();
+            if (!user) {
+                console.log("⚠️ Watch & Earn: No signed-in user session found.");
+                Alert.alert("Sign In Required", "Please sign in again to earn and save Watch & Earn coins.");
+                return;
+            }
 
             const reward = 10;
             const database = require("@react-native-firebase/database").default;
@@ -120,10 +133,11 @@ export default function WatchScreen({ navigation }) {
             const { atomicRewardCoins } = require("../services/supabaseService");
             const rewardRes = await atomicRewardCoins(reward, "Watched rewarded ad");
             if (!rewardRes.success) {
-                alert(rewardRes.error || "Unable to verify reward right now. Please try again.");
+                Alert.alert("Reward Error", rewardRes.error || "Unable to verify reward right now. Please try again.");
                 return;
             }
-            const newBalance = parseFloat(rewardRes.newBalance) || (baseBalance + reward);
+            const parsedRpcBal = parseFloat(rewardRes.newBalance);
+            const newBalance = Number.isFinite(parsedRpcBal) ? parsedRpcBal : (baseBalance + reward);
 
             // Sync read-only mirror to Firebase (for Wallet & Admin Panel display)
             try {
@@ -178,9 +192,11 @@ export default function WatchScreen({ navigation }) {
         }
 
         setIsLoadingAd(true);
+        earnedThisAdRef.current = false;
 
         showRewardedAd(
             async () => {
+                earnedThisAdRef.current = true;
                 setIsLoadingAd(false);
                 await earnCoins();
             },
@@ -188,8 +204,12 @@ export default function WatchScreen({ navigation }) {
                 setIsLoadingAd(false);
                 setNoAdsVisible(true);
             },
-            () => {
+            async (didEarn) => {
                 setIsLoadingAd(false);
+                if (didEarn && !earnedThisAdRef.current) {
+                    earnedThisAdRef.current = true;
+                    await earnCoins();
+                }
             }
         );
     };
@@ -211,6 +231,7 @@ export default function WatchScreen({ navigation }) {
                     unitId={LIVE_BANNER_ID}
                     size={BannerAdSize.ADAPTIVE_BANNER}
                     requestOptions={{ requestNonPersonalizedAdsOnly: false }}
+                    onAdFailedToLoad={(err) => reportAdHostNetworkError(err?.message || err)}
                 />
             </View>
 
@@ -219,6 +240,7 @@ export default function WatchScreen({ navigation }) {
                     unitId={LIVE_BANNER_ID}
                     size={BannerAdSize.MEDIUM_RECTANGLE}
                     requestOptions={{ requestNonPersonalizedAdsOnly: false }}
+                    onAdFailedToLoad={(err) => reportAdHostNetworkError(err?.message || err)}
                 />
             </View>
 
@@ -264,6 +286,7 @@ export default function WatchScreen({ navigation }) {
                     unitId={LIVE_BANNER_ID}
                     size={BannerAdSize.ADAPTIVE_BANNER}
                     requestOptions={{ requestNonPersonalizedAdsOnly: false }}
+                    onAdFailedToLoad={(err) => reportAdHostNetworkError(err?.message || err)}
                 />
             </View>
 
