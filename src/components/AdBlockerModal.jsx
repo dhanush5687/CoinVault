@@ -95,7 +95,7 @@ export default function AdBlockerModal({ currentRoute, onExitPlay } = {}) {
         if (AppState.currentState !== "background") {
           runCheck({ forceProbe: true });
         }
-      }, 450);
+      }, 700);
     });
 
     return () => {
@@ -107,13 +107,13 @@ export default function AdBlockerModal({ currentRoute, onExitPlay } = {}) {
   }, [applyStatus, isProtectedRoute, runCheck]);
 
   useEffect(() => {
-    if (!isProtectedRoute) return undefined;
-    const intervalMs = status.blocked ? 3000 : 15000;
+    // Only auto-poll while blocked so once VPN/DNS is off it stays dismissed
+    if (!isProtectedRoute || !status.blocked) return undefined;
     const intervalId = setInterval(() => {
       if (AppState.currentState !== "background") {
-        runCheck({ forceProbe: wasBlockedRef.current });
+        runCheck({ forceProbe: true });
       }
-    }, intervalMs);
+    }, 3000);
     return () => clearInterval(intervalId);
   }, [isProtectedRoute, runCheck, status.blocked]);
 
@@ -137,8 +137,12 @@ export default function AdBlockerModal({ currentRoute, onExitPlay } = {}) {
     try {
       const res = await runCheck({ forceProbe: true });
       if (res?.blocked) {
+        const activeList =
+          Array.isArray(res.reasons) && res.reasons.length > 0
+            ? res.reasons.join(", ")
+            : "VPN / DNS ad blocker";
         setRetryFeedback(
-          "Still detected. Please turn off your VPN or Private DNS ad blocker and tap again."
+          `Result: ${activeList} still enabled. Please disable it and tap again.`
         );
       }
     } finally {

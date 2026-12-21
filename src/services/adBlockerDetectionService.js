@@ -7,6 +7,7 @@ const AD_PROBE_URLS = [
 ];
 
 const PROBE_TIMEOUT_MS = 3500;
+const VERIFIED_CLEAN_GRACE_MS = 10000;
 
 const HOST_BLOCK_PATTERNS = [
   "unable to resolve host",
@@ -95,8 +96,8 @@ const probeAdHostsOnline = async () => {
         }
       })
     );
-    const anyBlocked = results.some((ok) => !ok);
-    return { online: true, adHostsBlocked: anyBlocked };
+    const allBlocked = results.length > 0 && results.every((ok) => !ok);
+    return { online: true, adHostsBlocked: allBlocked };
   } catch {
     return { online: true, adHostsBlocked: false };
   }
@@ -156,7 +157,14 @@ export const checkAdBlockerStatus = async ({ forceProbe = false } = {}) => {
       reasons.push("Ad server blocked");
     }
 
+    const wasBlocked = Boolean(lastStatus?.blocked);
     const blocked = vpnActive || adblockDnsMatch || adHostsBlocked;
+    if (wasBlocked && !blocked) {
+      lastVerifiedCleanAt = Date.now();
+    } else if (blocked) {
+      lastVerifiedCleanAt = 0;
+    }
+
     const status = {
       blocked,
       vpnActive,
@@ -180,9 +188,31 @@ export const checkAdBlockerStatus = async ({ forceProbe = false } = {}) => {
 };
 
 let lastErrorVerifyAt = 0;
+let lastVerifiedCleanAt = 0;
+
+export const resetAdBlockerDetectionStateForTests = () => {
+  lastErrorVerifyAt = 0;
+  lastVerifiedCleanAt = 0;
+  lastStatus = {
+    blocked: false,
+    vpnActive: false,
+    privateDnsActive: false,
+    privateDnsServer: "",
+    adblockDnsMatch: false,
+    adHostsBlocked: false,
+    isOffline: false,
+    reasons: [],
+    checkedAt: 0,
+  };
+};
+
 export const reportAdHostNetworkError = (errorOrMessage) => {
   if (!isAdHostBlockError(errorOrMessage)) return;
   const now = Date.now();
+  // Ignore stale in-flight AdMob error callbacks right after user disables VPN/DNS
+  if (lastVerifiedCleanAt && now - lastVerifiedCleanAt < VERIFIED_CLEAN_GRACE_MS) {
+    return;
+  }
   if (now - lastErrorVerifyAt < 4000) return;
   lastErrorVerifyAt = now;
   checkAdBlockerStatus({ forceProbe: true }).catch(() => {});

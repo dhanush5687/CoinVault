@@ -5,6 +5,8 @@ import AdBlockerModal from '../src/components/AdBlockerModal';
 import {
   checkAdBlockerStatus,
   isAdHostBlockError,
+  reportAdHostNetworkError,
+  resetAdBlockerDetectionStateForTests,
 } from '../src/services/adBlockerDetectionService';
 
 describe('adBlockerDetectionService & AdBlockerModal', () => {
@@ -13,6 +15,7 @@ describe('adBlockerDetectionService & AdBlockerModal', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetAdBlockerDetectionStateForTests();
     Platform.OS = 'android';
     NativeModules.NetworkSecurityModule = {
       checkStatus: jest.fn(async () => ({
@@ -206,7 +209,7 @@ describe('adBlockerDetectionService & AdBlockerModal', () => {
 
     await ReactTestRenderer.act(async () => {
       DeviceEventEmitter.emit('NetworkSecurityChanged');
-      await jest.advanceTimersByTimeAsync(500);
+      await jest.advanceTimersByTimeAsync(750);
     });
 
     expect(renderer.toJSON()).toBeNull();
@@ -214,5 +217,58 @@ describe('adBlockerDetectionService & AdBlockerModal', () => {
       renderer.unmount();
     });
     jest.useRealTimers();
+  });
+
+  test('shows specific result when user taps I have disabled it while still on, then stays dismissed once off', async () => {
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValue({
+      hasInternet: true,
+      vpnActive: true,
+      privateDnsActive: true,
+      privateDnsServer: 'dns.adguard.com',
+      adblockDnsMatch: true,
+      adHostsBlocked: true,
+    });
+
+    let renderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<AdBlockerModal currentRoute="Watch" />);
+    });
+
+    // User taps "I have disabled it" while VPN & DNS are still ON
+    const buttons = renderer.root.findAllByType(require('react-native').TouchableOpacity);
+    await ReactTestRenderer.act(async () => {
+      await buttons[0].props.onPress();
+    });
+
+    const textAfterFail = renderer.root
+      .findAllByType(require('react-native').Text)
+      .map((n) => n.props.children)
+      .flat()
+      .join(' ');
+    expect(textAfterFail).toContain('Result:');
+    expect(textAfterFail).toContain('VPN active');
+    expect(textAfterFail).toContain('dns.adguard.com');
+
+    // Now user actually turns VPN & DNS OFF and taps "I have disabled it"
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValue({
+      hasInternet: true,
+      vpnActive: false,
+      privateDnsActive: false,
+      privateDnsServer: '',
+      adblockDnsMatch: false,
+      adHostsBlocked: false,
+    });
+
+    await ReactTestRenderer.act(async () => {
+      await buttons[0].props.onPress();
+    });
+    expect(renderer.toJSON()).toBeNull();
+
+    // Stale AdMob error right after disabling must not pop the modal back up
+    const spyCheck = NativeModules.NetworkSecurityModule.checkStatus;
+    const callsBeforeStale = spyCheck.mock.calls.length;
+    reportAdHostNetworkError('Unable to resolve host "googleads.g.doubleclick.net"');
+    expect(spyCheck.mock.calls.length).toBe(callsBeforeStale);
+    expect(renderer.toJSON()).toBeNull();
   });
 });
