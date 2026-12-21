@@ -148,4 +148,33 @@ describe('adBlockerDetectionService & AdBlockerModal', () => {
 
     expect(renderer.toJSON()).toBeNull();
   });
+
+  test('allows entry screens freely and only blocks when user enters play/earn routes', async () => {
+    NativeModules.NetworkSecurityModule.checkStatus.mockResolvedValue({
+      hasInternet: true,
+      vpnActive: true,
+      privateDnsActive: false,
+      privateDnsServer: '',
+      adblockDnsMatch: false,
+      adHostsBlocked: false,
+    });
+
+    let renderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<AdBlockerModal currentRoute="Login" />);
+    });
+    expect(renderer.toJSON()).toBeNull();
+
+    await ReactTestRenderer.act(async () => {
+      renderer.update(<AdBlockerModal currentRoute="Home" />);
+    });
+    expect(renderer.toJSON()).toBeNull();
+
+    await ReactTestRenderer.act(async () => {
+      renderer.update(<AdBlockerModal currentRoute="PlayGames" />);
+    });
+    const textNodes = renderer.root.findAllByType(require('react-native').Text);
+    const renderedText = textNodes.map((n) => n.props.children).flat().join(' ');
+    expect(renderedText).toContain('Ad Blocker Detected');
+  });
 });

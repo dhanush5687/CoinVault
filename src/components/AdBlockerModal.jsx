@@ -19,7 +19,21 @@ import { preloadRewardedAds } from "../ads/RewardedAdManager";
 import { loadInterstitialAd } from "../ads/InterstitialAdManager";
 import { loadAppOpenAd } from "../ads/AppOpenManager";
 
-export default function AdBlockerModal() {
+export const PLAY_AND_EARN_ROUTES = new Set([
+  "PlayGames",
+  "MemoryGame",
+  "TicTacToeGame",
+  "MathBlitzGame",
+  "ReactionGame",
+  "ColorSequenceGame",
+  "Quiz",
+  "Watch",
+  "SpinWheel",
+]);
+
+export default function AdBlockerModal({ currentRoute, onExitPlay } = {}) {
+  const isProtectedRoute =
+    currentRoute === undefined || PLAY_AND_EARN_ROUTES.has(currentRoute);
   const [status, setStatus] = useState({ blocked: false, reasons: [] });
   const [checking, setChecking] = useState(false);
   const [retryFeedback, setRetryFeedback] = useState("");
@@ -52,17 +66,26 @@ export default function AdBlockerModal() {
   );
 
   useEffect(() => {
-    runCheck({ forceProbe: true });
-
     const unsubStatus = subscribeToAdBlockerStatus((next) => {
       applyStatus(next);
     });
 
     const appStateSub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") {
+      if (nextState === "active" && isProtectedRoute) {
         runCheck({ forceProbe: wasBlockedRef.current });
       }
     });
+
+    if (!isProtectedRoute) {
+      setRetryFeedback("");
+      return () => {
+        unsubStatus();
+        appStateSub.remove();
+      };
+    }
+
+    // Immediate fresh check whenever user navigates into a Play / Earn screen
+    runCheck({ forceProbe: true });
 
     const intervalId = setInterval(() => {
       if (AppState.currentState === "active") {
@@ -75,13 +98,20 @@ export default function AdBlockerModal() {
       appStateSub.remove();
       clearInterval(intervalId);
     };
-  }, [applyStatus, runCheck]);
+  }, [applyStatus, isProtectedRoute, runCheck]);
+
+  const shouldShowModal = isProtectedRoute && status.blocked;
 
   useEffect(() => {
-    if (!status.blocked) return undefined;
-    const backSub = BackHandler.addEventListener("hardwareBackPress", () => true);
+    if (!shouldShowModal) return undefined;
+    const backSub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (typeof onExitPlay === "function") {
+        onExitPlay();
+      }
+      return true;
+    });
     return () => backSub.remove();
-  }, [status.blocked]);
+  }, [onExitPlay, shouldShowModal]);
 
   const handleRecheck = async () => {
     if (checking) return;
@@ -99,11 +129,11 @@ export default function AdBlockerModal() {
     }
   };
 
-  if (!status.blocked) return null;
+  if (!shouldShowModal) return null;
 
   return (
     <Modal
-      visible={status.blocked}
+      visible={shouldShowModal}
       animationType="fade"
       transparent={false}
       statusBarTranslucent

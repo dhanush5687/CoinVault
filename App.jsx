@@ -123,6 +123,7 @@ const IN_GAME_OR_MEDIA_ROUTES = new Set([
 
 function App() {
     const currentRouteRef = React.useRef("");
+    const [currentRoute, setCurrentRoute] = React.useState("");
     const pendingForceReloadRef = React.useRef(false);
 
     /* ================= ADMOB & APP STATE ================= */
@@ -225,6 +226,7 @@ function App() {
                         const route = navigationRef.getCurrentRoute();
                         if (route?.name) {
                             currentRouteRef.current = route.name;
+                            setCurrentRoute(route.name);
                             setActiveScreenName(route.name);
                         }
                     }}
@@ -232,6 +234,7 @@ function App() {
                         const route = navigationRef.getCurrentRoute();
                         if (route?.name) {
                             currentRouteRef.current = route.name;
+                            setCurrentRoute(route.name);
                             setActiveScreenName(route.name);
                             if (
                                 pendingForceReloadRef.current &&
@@ -271,7 +274,14 @@ function App() {
                 </NavigationContainer>
                 <InAppNotificationBanner navigationRef={navigationRef} />
                 <ForceUpdateModal />
-                <AdBlockerModal />
+                <AdBlockerModal
+                    currentRoute={currentRoute}
+                    onExitPlay={() => {
+                        if (navigationRef.isReady() && navigationRef.canGoBack()) {
+                            navigationRef.goBack();
+                        }
+                    }}
+                />
             </SafeAreaProvider>
         </ErrorBoundary>
     );
