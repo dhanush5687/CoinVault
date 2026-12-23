@@ -1,6 +1,8 @@
 import {
   FAKE_REQUEST_REASON,
   FAKE_REQUEST_STATUS,
+  buildApprovedPaymentAckKey,
+  findLatestUnseenApprovedPayment,
   isFakeRequestRecord,
   isPayPalRequest,
   resolveWithdrawalDisplayState,
@@ -94,6 +96,82 @@ describe('paymentRequestHelpers', () => {
       expect(paid.status).toBe('Paid');
       expect(paid.isFakeRequest).toBe(false);
       expect(paid.utrId).toBe('405812345678');
+    });
+  });
+
+  describe('findLatestUnseenApprovedPayment', () => {
+    test('returns latest unseen Paid payment across Firebase and Supabase and excludes Pending/Fake/Seen', () => {
+      const fbData = {
+        req_old_paid: {
+          status: 'Paid',
+          coins: 500,
+          rupees: '5.00',
+          paymentMethod: 'UPI',
+          upi: 'user@ybl',
+          utrId: 'UTR111',
+          paidAt: '2026-12-21T10:00:00.000Z',
+        },
+        req_new_paid: {
+          status: 'Paid',
+          coins: 4500,
+          usdAmount: '0.48',
+          currency: 'USD',
+          paymentMethod: 'PayPal',
+          upi: 'user@gmail.com',
+          utrId: 'PP999',
+          paidAt: '2026-12-22T09:00:00.000Z',
+        },
+        req_pending: {
+          status: 'Pending',
+          coins: 1000,
+        },
+        req_fake: {
+          status: 'FakeDetected',
+          fakeDetected: true,
+          coins: 1000,
+        },
+      };
+
+      const seenOldKey = buildApprovedPaymentAckKey({
+        id: 'req_old_paid',
+        paidAt: '2026-12-21T10:00:00.000Z',
+      });
+
+      const res = findLatestUnseenApprovedPayment({
+        fbData,
+        supabaseRows: [
+          {
+            id: 'req_supa_paid',
+            created_at: '2026-12-22T08:00:00.000Z',
+            amount: -1000,
+            metadata: {
+              status: 'Paid',
+              coins: 1000,
+              rupees: '10.00',
+              paymentMethod: 'UPI',
+              upi: 'rahul@axl',
+              utrId: 'UTR222',
+              paidAt: '2026-12-22T08:30:00.000Z',
+            },
+          },
+        ],
+        seenAckKeys: [seenOldKey],
+      });
+
+      expect(res.unseenCount).toBe(2);
+      expect(res.latest).toMatchObject({
+        id: 'req_new_paid',
+        methodLabel: 'PayPal',
+        amountDisplay: '$0.48 USD',
+        utrId: 'PP999',
+      });
+
+      const afterAck = findLatestUnseenApprovedPayment({
+        fbData,
+        supabaseRows: [],
+        seenAckKeys: [seenOldKey, res.latest.ackKey],
+      });
+      expect(afterAck).toEqual({ latest: null, unseenCount: 0 });
     });
   });
 });

@@ -47,9 +47,23 @@ export default function SplashScreen({ navigation }) {
                     checkAdminSessionValid,
                     clearAdminSession,
                 } = require("../services/adminSessionService");
+                const {
+                    consumePendingPushNavigation,
+                } = require("../services/pushNotificationService");
                 const adminCheck = await checkAdminSessionValid();
                 if (adminCheck.isAdmin) {
                     if (adminCheck.valid) {
+                        const pushTarget = consumePendingPushNavigation();
+                        if (pushTarget?.screen === "AdminChat") {
+                            navigation.reset({
+                                index: 1,
+                                routes: [
+                                    { name: "AdminPanel" },
+                                    { name: "AdminChat", params: pushTarget.params },
+                                ],
+                            });
+                            return;
+                        }
                         navigation.replace("AdminPanel");
                         return;
                     }
@@ -76,7 +90,28 @@ export default function SplashScreen({ navigation }) {
                     }
                     navigation.replace("Login");
                 } else {
-                    navigation.replace("MainTabs");
+                    const pushTarget = consumePendingPushNavigation();
+                    if (pushTarget?.screen === "Chat") {
+                        navigation.reset({
+                            index: 1,
+                            routes: [{ name: "MainTabs" }, { name: "Chat" }],
+                        });
+                    } else if (pushTarget?.screen === "Wallet") {
+                        navigation.reset({
+                            index: 0,
+                            routes: [
+                                {
+                                    name: "MainTabs",
+                                    params: {
+                                        screen: "Wallet",
+                                        params: pushTarget.params,
+                                    },
+                                },
+                            ],
+                        });
+                    } else {
+                        navigation.replace("MainTabs");
+                    }
                 }
             } catch (e) {
                 console.log("❌ Catch Splash Error:", e);

@@ -144,9 +144,15 @@ export default function OTPScreen({ navigation, route }) {
         }
 
         const adminPhone = matchAdminPhone(phone);
+        const { ensureAdminSupabaseSession } = require("../services/supabaseService");
+        const adminSupabaseSession = await ensureAdminSupabaseSession(adminPhone || phone).catch(() => null);
+        if (adminSupabaseSession?.user?.id && !adminId) {
+          adminId = adminSupabaseSession.user.id;
+        }
+
         const adminProfile = {
-          id: adminId,
-          email: primaryEmail,
+          id: adminId || adminSupabaseSession?.user?.id || "",
+          email: adminSupabaseSession?.user?.email || primaryEmail,
           display_name: displayName,
           name: displayName,
           phone: adminPhone,
@@ -162,7 +168,7 @@ export default function OTPScreen({ navigation, route }) {
         const adminSession = await claimAdminSession({
           adminId: adminProfile.id,
           phone: adminPhone,
-          email: primaryEmail,
+          email: adminProfile.email,
           name: displayName,
         });
         registerAdminPushToken(adminSession.sessionId).catch(() => {});

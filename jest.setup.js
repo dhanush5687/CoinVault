@@ -75,6 +75,7 @@ jest.mock('react-native-google-mobile-ads', () => ({
   default: () => ({
     initialize: jest.fn(async () => []),
     setRequestConfiguration: jest.fn(async () => undefined),
+    setAppMuted: jest.fn(async () => undefined),
   }),
   MaxAdContentRating: { PG: 'PG' },
   BannerAd: () => null,

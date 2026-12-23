@@ -20,6 +20,14 @@ import database from "@react-native-firebase/database";
 import { supabase } from "../config/supabase";
 import { markChatAsRead, getChatUserId } from "../services/chatService";
 import { registerUserPushToken, sendChatPushNotification } from "../services/pushNotificationService";
+import { ChatLinkCard, LinkedChatText } from "../components/ChatLinkComponents";
+import {
+    ChatMessageActionsModal,
+    ReplyInputBanner,
+    ReplyQuoteBlock,
+    buildReplyPayload,
+    copyChatMessageToClipboard,
+} from "../components/ChatMessageWidgets";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import {
     startVoiceRecording,
@@ -35,9 +43,11 @@ export default function ChatScreen({ navigation }) {
     const [loading, setLoading] = useState(true);
     const [userId, setUserId] = useState(null);
 
-    // Image Modal
+    // Image Modal & Reply/Action Sheet
     const [modalVisible, setModalVisible] = useState(false);
     const [selectedImage, setSelectedImage] = useState(null);
+    const [replyingTo, setReplyingTo] = useState(null);
+    const [actionMenuMessage, setActionMenuMessage] = useState(null);
 
     // Voice State
     const [isRecording, setIsRecording] = useState(false);
@@ -113,6 +123,7 @@ export default function ChatScreen({ navigation }) {
             sender: "user",
             timestamp: Date.now(),
             type: type, // 'text', 'image', or 'audio'
+            ...(replyingTo ? { replyTo: replyingTo } : {}),
         };
 
         if (type === "text") {
@@ -124,13 +135,20 @@ export default function ChatScreen({ navigation }) {
             newMessage.audioUrl = content;
             newMessage.duration = duration;
             newMessage.text = "🎤 Voice Message";
+        } else {
+            return;
         }
 
         try {
             await database().ref(`/chats/${userId}/messages`).push(newMessage);
 
             // Update last message and status for admin view
-            const summary = type === "image" ? "📷 Image" : type === "audio" ? "🎤 Voice Message" : content.trim();
+            const summary =
+                type === "image"
+                    ? "📷 Image"
+                    : type === "audio"
+                        ? "🎤 Voice Message"
+                        : content.trim();
             let senderName = "User";
             try {
                 const { data: authData } = await supabase.auth.getUser();
@@ -152,6 +170,7 @@ export default function ChatScreen({ navigation }) {
             }).catch(() => {});
 
             if (type === "text") setInputText("");
+            if (replyingTo) setReplyingTo(null);
         } catch (error) {
             Alert.alert("Error", "Failed to send message: " + (error?.message || "Unknown error"));
         }
@@ -241,25 +260,49 @@ export default function ChatScreen({ navigation }) {
         return `${mins}:${remSecs < 10 ? "0" : ""}${remSecs}`;
     };
 
+    const scrollToMessageById = (targetId) => {
+        if (!targetId || !flatListRef.current) return;
+        const idx = messages.findIndex((m) => m.id === targetId);
+        if (idx >= 0) {
+            try {
+                flatListRef.current.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
+            } catch (_) {}
+        }
+    };
+
     const renderItem = ({ item }) => {
         const isUser = item.sender === "user";
         const isImage = item.type === "image" || Boolean(item.imageUrl);
         const isAudio = item.type === "audio" || Boolean(item.audioUrl);
+        const isAdminLink = !isUser && (item.type === "link" || Boolean(item.url));
         const isPlayingThis = playingMessageId === item.id;
 
         return (
-            <View style={[
-                styles.messageContainer,
-                isUser ? styles.userMessage : styles.adminMessage
-            ]}>
+            <TouchableOpacity
+                activeOpacity={0.88}
+                delayLongPress={240}
+                onLongPress={() => setActionMenuMessage(item)}
+                style={[
+                    styles.messageContainer,
+                    isUser ? styles.userMessage : styles.adminMessage
+                ]}
+            >
                 <View style={[
                     styles.messageBubble,
                     isUser ? styles.userBubble : styles.adminBubble
                 ]}>
+                    <ReplyQuoteBlock
+                        replyTo={item.replyTo}
+                        isOwnMessage={isUser}
+                        viewerRole="user"
+                        onPress={() => scrollToMessageById(item.replyTo?.id)}
+                    />
                     {isImage ? (
                         <TouchableOpacity
                             activeOpacity={0.9}
+                            delayLongPress={240}
                             onPress={() => openImage(item.imageUrl)}
+                            onLongPress={() => setActionMenuMessage(item)}
                             style={styles.imageWrapper}
                         >
                             <Image
@@ -268,16 +311,32 @@ export default function ChatScreen({ navigation }) {
                                 resizeMode="cover"
                             />
                             {item.text && item.text !== "📷 Image" ? (
-                                <Text style={[isUser ? styles.userText : styles.adminText, { marginTop: 6 }]}>
-                                    {item.text}
-                                </Text>
+                                isUser ? (
+                                    <Text style={[styles.userText, { marginTop: 6 }]}>{item.text}</Text>
+                                ) : (
+                                    <LinkedChatText
+                                        text={item.text}
+                                        style={[styles.adminText, { marginTop: 6 }]}
+                                        navigation={navigation}
+                                    />
+                                )
                             ) : null}
                         </TouchableOpacity>
+                    ) : isAdminLink ? (
+                        <ChatLinkCard
+                            url={item.url}
+                            label={item.linkLabel}
+                            isOwn={false}
+                            navigation={navigation}
+                            onLongPress={() => setActionMenuMessage(item)}
+                        />
                     ) : isAudio ? (
                         <TouchableOpacity
                             style={styles.audioRow}
                             activeOpacity={0.8}
+                            delayLongPress={240}
                             onPress={() => handlePlayAudio(item.id, item.audioUrl)}
+                            onLongPress={() => setActionMenuMessage(item)}
                         >
                             <View style={[styles.playBtnCircle, isPlayingThis && styles.playingBtnCircle]}>
                                 <MaterialCommunityIcons
@@ -300,16 +359,21 @@ export default function ChatScreen({ navigation }) {
                                 color={isUser ? "#93c5fd" : "#94a3b8"}
                             />
                         </TouchableOpacity>
+                    ) : isUser ? (
+                        <Text style={styles.userText}>{item.text}</Text>
                     ) : (
-                        <Text style={isUser ? styles.userText : styles.adminText}>
-                            {item.text}
-                        </Text>
+                        <LinkedChatText
+                            text={item.text}
+                            style={styles.adminText}
+                            navigation={navigation}
+                        />
                     )}
                     <Text style={styles.timeText}>
+                        {item.edited ? "Edited • " : ""}
                         {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </Text>
                 </View>
-            </View>
+            </TouchableOpacity>
         );
     };
 
@@ -380,7 +444,13 @@ export default function ChatScreen({ navigation }) {
                         </TouchableOpacity>
                     </View>
                 ) : (
-                    <View style={styles.inputArea}>
+                    <>
+                        <ReplyInputBanner
+                            replyTo={replyingTo}
+                            viewerRole="user"
+                            onCancel={() => setReplyingTo(null)}
+                        />
+                        <View style={styles.inputArea}>
                         {/* 📷 IMAGE UPLOAD BUTTON */}
                         <TouchableOpacity
                             style={styles.attachBtn}
@@ -415,8 +485,19 @@ export default function ChatScreen({ navigation }) {
                             <MaterialCommunityIcons name="send" size={22} color="#fff" />
                         </TouchableOpacity>
                     </View>
+                    </>
                 )}
             </KeyboardAvoidingView>
+
+            <ChatMessageActionsModal
+                visible={Boolean(actionMenuMessage)}
+                item={actionMenuMessage}
+                viewerRole="user"
+                canEdit={false}
+                onClose={() => setActionMenuMessage(null)}
+                onReply={(item) => setReplyingTo(buildReplyPayload(item, "User"))}
+                onCopy={(item) => copyChatMessageToClipboard(item)}
+            />
 
             {/* FULL SCREEN IMAGE MODAL */}
             <Modal

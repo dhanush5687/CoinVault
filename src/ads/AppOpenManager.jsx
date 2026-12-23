@@ -1,9 +1,15 @@
+import { AppState } from "react-native";
 import {
   AppOpenAd,
   AdEventType,
 } from "react-native-google-mobile-ads";
 import { ADMOB_APP_OPEN_ID } from "@env";
-import { isFullscreenAdRecentlyActive } from "./adLifecycle";
+import {
+  isFullscreenAdRecentlyActive,
+  markFullscreenAdClosed,
+  markFullscreenAdStarted,
+} from "./adLifecycle";
+import { wasNotificationRecentlyOpened } from "../services/pushNotificationService";
 import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 
 const LIVE_APP_OPEN_ID = ADMOB_APP_OPEN_ID || "ca-app-pub-2490251867268823/2498586385";
@@ -46,6 +52,7 @@ export const loadAppOpenAd = () => {
       isLoaded = false;
       isLoading = false;
       appOpenAd = null;
+      markFullscreenAdClosed();
       setTimeout(() => {
         loadAppOpenAd();
       }, 3000);
@@ -74,18 +81,27 @@ export const loadAppOpenAd = () => {
 };
 
 export const showAppOpenAd = () => {
+  if (AppState.currentState && AppState.currentState !== "active") {
+    return;
+  }
+  if (wasNotificationRecentlyOpened(25000)) {
+    return;
+  }
   if (isFullscreenAdRecentlyActive(15000)) {
     return;
   }
   if (isLoaded && appOpenAd) {
     try {
+      markFullscreenAdStarted();
       appOpenAd.show().catch((e) => {
+        markFullscreenAdClosed();
         console.log("❌ AdMob: AppOpen Show Catch:", e.message);
         isLoaded = false;
         appOpenAd = null;
         loadAppOpenAd();
       });
     } catch (e) {
+      markFullscreenAdClosed();
       console.log("❌ AdMob: AppOpen Show Global Catch:", e.message);
       isLoaded = false;
       appOpenAd = null;

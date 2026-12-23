@@ -69,6 +69,9 @@ const classifyCoinSource = (typeRaw, descRaw, amountNum) => {
   ) {
     return { key: "game", icon: "🎮", label: "Play Games Reward", color: "#ec4899" };
   }
+  if (t.includes("install") || d.includes("app install task")) {
+    return { key: "install_app", icon: "📲", label: "Install App Task", color: "#22c55e" };
+  }
   if (t.includes("daily") || d.includes("daily") || d.includes("spin") || d.includes("bonus")) {
     return { key: "daily", icon: "🎁", label: "Daily Spin Bonus", color: "#f59e0b" };
   }
@@ -78,7 +81,7 @@ const classifyCoinSource = (typeRaw, descRaw, amountNum) => {
   return { key: "other", icon: "🪙", label: typeRaw || "Coin Transaction", color: "#94a3b8" };
 };
 
-export default function WalletScreen() {
+export default function WalletScreen({ route }) {
   const [coins, setCoins] = useState(0);
   const [history, setHistory] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -92,10 +95,13 @@ export default function WalletScreen() {
   const [payoutType, setPayoutType] = useState("UPI");
   const [loading, setLoading] = useState(false);
   const [selectedTransaction, setSelectedTransaction] = useState(null);
+  const [highlightedPaymentId, setHighlightedPaymentId] = useState(null);
   const isSubmittingRef = useRef(false);
   const withdrawUnsubsRef = useRef([]);
   const hasSyncedInitialPayoutRef = useRef(false);
   const alertedFakeIdsRef = useRef(new Set());
+  const historyListRef = useRef(null);
+  const highlightTimerRef = useRef(null);
 
   const notifyFakeRequestDetected = async (fakeIds) => {
     const ids = (Array.isArray(fakeIds) ? fakeIds : [fakeIds]).filter(Boolean);
@@ -133,7 +139,41 @@ export default function WalletScreen() {
 
   useEffect(() => {
     fetchWalletData();
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
   }, []);
+
+  // Highlight approved payment when tapped from HomeScreen alert
+  const paramHighlightId = route?.params?.highlightPaymentId;
+  const paramHighlightTs = route?.params?.highlightTimestamp;
+  useEffect(() => {
+    if (!paramHighlightId) return;
+    setHighlightedPaymentId(paramHighlightId);
+    fetchWalletData();
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedPaymentId(null);
+    }, 8000);
+  }, [paramHighlightId, paramHighlightTs]);
+
+  // Scroll smoothly to highlighted payment once history contains it
+  useEffect(() => {
+    if (!highlightedPaymentId || !Array.isArray(history) || history.length === 0) return;
+    const idx = history.findIndex((h) => h.id === highlightedPaymentId);
+    if (idx >= 0) {
+      const scrollTimer = setTimeout(() => {
+        try {
+          historyListRef.current?.scrollToIndex({
+            index: idx,
+            animated: true,
+            viewPosition: 0.25,
+          });
+        } catch (_) {}
+      }, 250);
+      return () => clearTimeout(scrollTimer);
+    }
+  }, [highlightedPaymentId, history]);
 
   // Show App Open on Focus and clean up live withdrawal listeners on blur
   useFocusEffect(
@@ -720,6 +760,7 @@ export default function WalletScreen() {
   };
 
   const renderItem = ({ item }) => {
+    const isHighlighted = Boolean(highlightedPaymentId && item.id === highlightedPaymentId);
     const isFakeReq = isFakeRequestRecord(item);
     const isRefunded = !isFakeReq && item.status === "Refunded";
     const isPaid = !isFakeReq && item.status === "Paid";
@@ -733,12 +774,22 @@ export default function WalletScreen() {
 
     return (
       <TouchableOpacity 
-        style={[styles.historyItem, isFakeReq && styles.historyItemFake]} 
+        style={[
+          styles.historyItem,
+          isFakeReq && styles.historyItemFake,
+          isHighlighted && styles.historyItemHighlighted,
+        ]} 
         onPress={() => {
+          if (isHighlighted) setHighlightedPaymentId(null);
           setSelectedTransaction(item);
         }}
       >
         <View style={{ flex: 1, marginRight: 8 }}>
+          {isHighlighted ? (
+            <View style={styles.highlightBadge}>
+              <Text style={styles.highlightBadgeText}>✨ APPROVED PAYMENT</Text>
+            </View>
+          ) : null}
           <View style={styles.historyHeaderRow}>
             <Text style={styles.historyType}>
               {item.sourceIcon || "🪙"}{" "}
@@ -903,12 +954,19 @@ export default function WalletScreen() {
         );
       })()}
       <FlatList
+        ref={historyListRef}
         data={history}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
+        onScrollToIndexFailed={({ index, averageItemLength }) => {
+          historyListRef.current?.scrollToOffset({
+            offset: Math.max(0, averageItemLength * index),
+            animated: true,
+          });
+        }}
         contentContainerStyle={{ paddingBottom: 110 }}
       />
 
@@ -1570,5 +1628,29 @@ const styles = StyleSheet.create({
     color: "#fca5a5",
     fontSize: 11,
     marginTop: 2,
+  },
+  historyItemHighlighted: {
+    borderWidth: 2,
+    borderColor: "#22c55e",
+    backgroundColor: "rgba(34, 197, 94, 0.16)",
+    shadowColor: "#22c55e",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.45,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  highlightBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: "#16a34a",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    marginBottom: 4,
+  },
+  highlightBadgeText: {
+    color: "#fff",
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 0.4,
   },
 });

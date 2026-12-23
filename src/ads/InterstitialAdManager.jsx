@@ -1,3 +1,4 @@
+import { AppState } from "react-native";
 import {
     InterstitialAd,
     AdEventType,
@@ -19,6 +20,19 @@ let retryAttempts = 0;
 let retryTimeoutId = null;
 
 export const isInterstitialLoaded = () => Boolean(isLoaded && interstitialAd);
+
+export const cancelPendingInterstitialAd = () => {
+    pendingShowOnLoaded = false;
+    if (showTimeoutId) {
+        clearTimeout(showTimeoutId);
+        showTimeoutId = null;
+    }
+    if (pendingOnClosed) {
+        const cb = pendingOnClosed;
+        pendingOnClosed = null;
+        cb(false);
+    }
+};
 
 export const recoverInterstitialAdOnNetworkChange = () => {
     retryAttempts = 0;
@@ -115,6 +129,10 @@ export const loadInterstitialAd = () => {
 };
 
 const showLoadedAd = (onClosed) => {
+    if (AppState.currentState && AppState.currentState !== "active") {
+        if (onClosed) onClosed(false);
+        return;
+    }
     if (!interstitialAd || !isLoaded) {
         if (onClosed) onClosed(false);
         return;

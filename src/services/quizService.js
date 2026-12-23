@@ -461,3 +461,8 @@ export async function saveQuizConfig(config) {
     }
 }
 
+export const QUIZ_AD_INTERVAL = 2;
+
+export const shouldTriggerQuizAd = (attemptCount, lastAdAttempt, interval = QUIZ_AD_INTERVAL) =>
+    attemptCount > 0 && attemptCount % interval === 0 && lastAdAttempt !== attemptCount;
+

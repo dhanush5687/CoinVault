@@ -4,6 +4,8 @@ import {
   balanceCorrectAnswerIndices,
   fetchOpenTdbQuestions,
   markQuestionsAsSeen,
+  QUIZ_AD_INTERVAL,
+  shouldTriggerQuizAd,
 } from '../src/services/quizService';
 
 const mockStore = {};
@@ -91,5 +93,17 @@ describe('quizService answer distribution and non-repeating questions', () => {
     const dCount2 = secondOpen.filter((q) => q.correctIndex === 3).length;
     expect(dCount1).toBeLessThanOrEqual(5);
     expect(dCount2).toBeLessThanOrEqual(5);
+  });
+
+  test('shouldTriggerQuizAd triggers rewarded ad strictly every 2 quiz attempts without repeating', () => {
+    expect(QUIZ_AD_INTERVAL).toBe(2);
+    expect(shouldTriggerQuizAd(0, 0)).toBe(false);
+    expect(shouldTriggerQuizAd(1, 0)).toBe(false);
+    expect(shouldTriggerQuizAd(2, 0)).toBe(true);
+    expect(shouldTriggerQuizAd(2, 2)).toBe(false);
+    expect(shouldTriggerQuizAd(3, 2)).toBe(false);
+    expect(shouldTriggerQuizAd(4, 2)).toBe(true);
+    expect(shouldTriggerQuizAd(5, 4)).toBe(false);
+    expect(shouldTriggerQuizAd(6, 4)).toBe(true);
   });
 });

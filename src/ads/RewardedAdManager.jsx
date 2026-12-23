@@ -1,3 +1,4 @@
+import { AppState } from "react-native";
 import {
   RewardedAd,
   RewardedAdEventType,
@@ -60,7 +61,12 @@ export const preloadRewardedAds = () => {
         if (pendingTimeoutId) clearTimeout(pendingTimeoutId);
         const req = pendingShowRequest;
         pendingShowRequest = null;
-        displayAdInstance(ad, req.onReward, req.onNoAds, req.onClosed);
+        if (AppState.currentState && AppState.currentState !== "active") {
+          adQueue.push(ad);
+          if (req.onNoAds) req.onNoAds();
+        } else {
+          displayAdInstance(ad, req.onReward, req.onNoAds, req.onClosed);
+        }
       } else {
         adQueue.push(ad);
         // Continue filling buffer up to BUFFER_SIZE
@@ -112,6 +118,10 @@ export const preloadRewardedAds = () => {
  * Display an already loaded RewardedAd instance.
  */
 const displayAdInstance = (ad, onReward, onNoAds, onClosed) => {
+  if (AppState.currentState && AppState.currentState !== "active") {
+    if (onNoAds) onNoAds();
+    return;
+  }
   let rewardClaimed = false;
   isShowingAd = true;
   markFullscreenAdStarted();

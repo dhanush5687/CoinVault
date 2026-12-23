@@ -36,6 +36,7 @@
         ".write": "auth != null && (auth.uid === $userId || auth.token.admin === true)",
         "messages": {
           "$msgId": {
+            ".write": "newData.exists() ? (auth != null && (auth.uid === $userId || auth.token.admin === true)) : (auth != null && auth.token.admin === true)",
             ".validate": "newData.hasChildren(['text', 'sender', 'timestamp']) && newData.child('text').isString() && newData.child('text').val().length <= 2000 && (newData.child('sender').val() === 'user' || (auth.token.admin === true && newData.child('sender').val() === 'admin'))"
           }
         },
@@ -75,6 +76,10 @@
         ".read": "auth != null",
         ".write": "auth != null && auth.token.admin === true"
       },
+      "future": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.token.admin === true"
+      },
       "adminSession": {
         ".read": false,
         ".write": false
@@ -86,6 +91,16 @@
       "ota": {
         ".read": false,
         ".write": false
+      }
+    },
+
+    "install_task_tracking": {
+      ".read": "auth != null && auth.token.admin === true",
+      "$userId": {
+        ".read": "auth != null && (auth.uid === $userId || auth.token.admin === true)",
+        "$taskId": {
+          ".write": "auth != null && auth.uid === $userId"
+        }
       }
     }
   }

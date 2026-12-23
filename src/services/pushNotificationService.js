@@ -1,6 +1,6 @@
-import { NativeModules, PermissionsAndroid, Platform } from "react-native";
+import { AppState, NativeModules, PermissionsAndroid, Platform } from "react-native";
 import { getDatabase, ref, set, get, remove } from "@react-native-firebase/database";
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@env";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_OTP } from "@env";
 import { getStoredAdminSession } from "./adminSessionService";
 import { triggerInAppNotification } from "../components/InAppNotificationBanner";
 import { supabase } from "../config/supabase";
@@ -8,6 +8,18 @@ import { supabase } from "../config/supabase";
 const ADMIN_TOKEN_PATH = "/app_config/pushTokens/admin";
 const USER_TOKENS_BASE_PATH = "/app_config/pushTokens/users";
 const CHAT_PUSH_ENDPOINT = `${String(SUPABASE_URL || "https://uwpnfnwqluxhzlnewcgp.supabase.co").replace(/\/+$/, "")}/functions/v1/send-chat-push`;
+
+let pendingInitialPushData = null;
+let lastNotificationOpenedAt = 0;
+
+export const markNotificationOpened = () => {
+  lastNotificationOpenedAt = Date.now();
+};
+
+export const wasNotificationRecentlyOpened = (windowMs = 25000) => {
+  if (!lastNotificationOpenedAt) return false;
+  return Date.now() - lastNotificationOpenedAt < windowMs;
+};
 
 const hasNativeMessaging = () => Boolean(NativeModules?.RNFBMessagingModule);
 
@@ -56,6 +68,69 @@ export const getCurrentFcmToken = async () => {
   }
 };
 
+const getValidAccessTokenForPush = async (preferAdmin = false) => {
+  if (preferAdmin) {
+    try {
+      const storedAdmin = await getStoredAdminSession();
+      if (storedAdmin?.phone) {
+        const { ensureAdminSupabaseSession } = require("./supabaseService");
+        const recovered = await ensureAdminSupabaseSession(storedAdmin.phone);
+        if (recovered?.access_token) return recovered.access_token;
+      }
+    } catch (_) {}
+  }
+  const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+  if (sessionData?.session?.access_token) {
+    return sessionData.session.access_token;
+  }
+  return null;
+};
+
+const registerPushTokenViaEdge = async ({ target, token, userId, sessionId }) => {
+  if (!token) return false;
+  try {
+    const accessToken = await getValidAccessTokenForPush(target === "admin");
+    if (!accessToken) {
+      console.warn(`Push token register skipped (${target}): no Supabase auth session`);
+      return false;
+    }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    try {
+      const res = await fetch(CHAT_PUSH_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+          ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
+        },
+        ...(controller ? { signal: controller.signal } : {}),
+        body: JSON.stringify({
+          action: "register_token",
+          target: target === "admin" ? "admin" : "user",
+          token,
+          userId: userId || "",
+          adminSessionId: sessionId || "",
+          ...(target === "admin" && ADMIN_OTP ? { adminProof: String(ADMIN_OTP).trim() } : {}),
+          platform: Platform.OS,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        console.warn(`Push token register failed (${target}): HTTP ${res.status}`, errBody);
+      } else {
+        console.log(`✅ FCM Push token synced (${target})`);
+      }
+      return res.ok;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  } catch {
+    return false;
+  }
+};
+
 export const registerAdminPushToken = async (sessionIdOverride) => {
   try {
     if (!hasNativeMessaging()) return null;
@@ -69,13 +144,17 @@ export const registerAdminPushToken = async (sessionIdOverride) => {
     const sessionId = sessionIdOverride || stored?.sessionId || "";
     if (!sessionId) return null;
 
-    const db = getDatabase();
-    await set(ref(db, ADMIN_TOKEN_PATH), {
-      token,
-      sessionId,
-      platform: Platform.OS,
-      updatedAt: Date.now(),
-    });
+    try {
+      const db = getDatabase();
+      await set(ref(db, ADMIN_TOKEN_PATH), {
+        token,
+        sessionId,
+        platform: Platform.OS,
+        updatedAt: Date.now(),
+      });
+    } catch (_) {}
+
+    await registerPushTokenViaEdge({ target: "admin", token, sessionId });
     return token;
   } catch (err) {
     console.warn("Register admin push token note:", err?.message || err);
@@ -90,13 +169,17 @@ export const registerUserPushToken = async (userId) => {
     const token = await getCurrentFcmToken();
     if (!token) return null;
 
-    const db = getDatabase();
-    await set(ref(db, `${USER_TOKENS_BASE_PATH}/${userId}`), {
-      token,
-      userId,
-      platform: Platform.OS,
-      updatedAt: Date.now(),
-    });
+    try {
+      const db = getDatabase();
+      await set(ref(db, `${USER_TOKENS_BASE_PATH}/${userId}`), {
+        token,
+        userId,
+        platform: Platform.OS,
+        updatedAt: Date.now(),
+      });
+    } catch (_) {}
+
+    await registerPushTokenViaEdge({ target: "user", token, userId });
     return token;
   } catch (err) {
     console.warn("Register user push token note:", err?.message || err);
@@ -140,19 +223,28 @@ export const sendChatPushNotification = async ({
   userId,
   userName,
   message,
+  screen,
+  title,
+  highlightPaymentId,
 }) => {
   if (!target || !message) return;
   try {
-    const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-    const accessToken = sessionData?.session?.access_token;
+    const accessToken = await getValidAccessTokenForPush(target === "user");
     if (!accessToken) {
+      console.warn("Chat push skipped: no Supabase auth session");
       return;
+    }
+
+    let adminSessionId = "";
+    if (target === "user") {
+      const storedAdmin = await getStoredAdminSession().catch(() => null);
+      adminSessionId = storedAdmin?.sessionId || "";
     }
 
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), 5000) : null;
     try {
-      await fetch(CHAT_PUSH_ENDPOINT, {
+      const res = await fetch(CHAT_PUSH_ENDPOINT, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -165,8 +257,19 @@ export const sendChatPushNotification = async ({
           userId: userId || "",
           userName: String(userName || "User").slice(0, 40),
           message: String(message).slice(0, 200),
+          ...(screen ? { screen: String(screen).slice(0, 32) } : {}),
+          ...(title ? { title: String(title).slice(0, 80) } : {}),
+          ...(highlightPaymentId ? { highlightPaymentId: String(highlightPaymentId).slice(0, 80) } : {}),
+          ...(adminSessionId ? { adminSessionId } : {}),
+          ...(target === "user" && ADMIN_OTP ? { adminProof: String(ADMIN_OTP).trim() } : {}),
         }),
       });
+      const resText = await res.text().catch(() => "");
+      if (!res.ok || resText.includes('"sent":false')) {
+        console.warn(`Chat push response (${target}): HTTP ${res.status}`, resText);
+      } else {
+        console.log(`📩 Chat push dispatched (${target})`);
+      }
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
     }
@@ -175,16 +278,52 @@ export const sendChatPushNotification = async ({
   }
 };
 
-const navigateFromPushData = (navigationRef, data) => {
-  if (!navigationRef?.current || !data) return;
+export const resolvePushNavigationTarget = (data) => {
+  if (!data || typeof data !== "object") return null;
   const screen = data.screen;
   if (screen === "AdminChat" && data.userId) {
-    navigationRef.current.navigate("AdminChat", {
-      userId: data.userId,
-      userName: data.userName || "User",
+    return {
+      screen: "AdminChat",
+      params: {
+        userId: data.userId,
+        userName: data.userName || "User",
+      },
+    };
+  }
+  if (screen === "Wallet") {
+    return {
+      screen: "Wallet",
+      params: {
+        ...(data.highlightPaymentId ? { highlightPaymentId: data.highlightPaymentId } : {}),
+        highlightTimestamp: Date.now(),
+      },
+    };
+  }
+  if (screen === "Chat") {
+    return { screen: "Chat" };
+  }
+  return null;
+};
+
+export const consumePendingPushNavigation = () => {
+  const data = pendingInitialPushData;
+  pendingInitialPushData = null;
+  return resolvePushNavigationTarget(data);
+};
+
+const navigateFromPushData = (navigationRef, data) => {
+  if (!navigationRef?.current) return;
+  const target = resolvePushNavigationTarget(data);
+  if (!target) return;
+  if (target.screen === "Wallet") {
+    navigationRef.current.navigate("MainTabs", {
+      screen: "Wallet",
+      params: target.params,
     });
-  } else if (screen === "Chat") {
-    navigationRef.current.navigate("Chat");
+  } else if (target.params) {
+    navigationRef.current.navigate(target.screen, target.params);
+  } else {
+    navigationRef.current.navigate(target.screen);
   }
 };
 
@@ -206,6 +345,20 @@ export const initPushNotifications = (navigationRef) => {
       syncPushTokenForCurrentAccount().catch(() => {});
     });
 
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION") {
+        if (session?.user?.id) {
+          syncPushTokenForCurrentAccount().catch(() => {});
+        }
+      }
+    });
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        syncPushTokenForCurrentAccount().catch(() => {});
+      }
+    });
+
     const unsubForeground = msgInstance.onMessage(async (remoteMessage) => {
       const title = remoteMessage?.notification?.title || remoteMessage?.data?.title || "New Message";
       const body = remoteMessage?.notification?.body || remoteMessage?.data?.body || "";
@@ -222,6 +375,12 @@ export const initPushNotifications = (navigationRef) => {
 
     const unsubOpened = msgInstance.onNotificationOpenedApp((remoteMessage) => {
       if (remoteMessage?.data) {
+        markNotificationOpened();
+        const currentRoute = navigationRef?.current?.getCurrentRoute()?.name;
+        if (!currentRoute || currentRoute === "Splash") {
+          pendingInitialPushData = remoteMessage.data;
+          return;
+        }
         setTimeout(() => navigateFromPushData(navigationRef, remoteMessage.data), 350);
       }
     });
@@ -230,13 +389,21 @@ export const initPushNotifications = (navigationRef) => {
       .getInitialNotification()
       .then((remoteMessage) => {
         if (remoteMessage?.data) {
-          setTimeout(() => navigateFromPushData(navigationRef, remoteMessage.data), 1200);
+          markNotificationOpened();
+          const currentRoute = navigationRef?.current?.getCurrentRoute()?.name;
+          if (!currentRoute || currentRoute === "Splash") {
+            pendingInitialPushData = remoteMessage.data;
+          } else {
+            navigateFromPushData(navigationRef, remoteMessage.data);
+          }
         }
       })
       .catch(() => {});
 
     return () => {
       unsubTokenRefresh?.();
+      authSub?.subscription?.unsubscribe?.();
+      appStateSub?.remove?.();
       unsubForeground?.();
       unsubOpened?.();
     };

@@ -162,6 +162,7 @@ export const signInWithEmail = async (email, password) => {
         },
         { incrementLogin: true }
       );
+      syncUserActivity().catch(() => {});
     }
     return { success: true, user: data.user };
   } catch (error) {
@@ -390,10 +391,63 @@ export const signInOrCreatePhoneAccount = async (rawPhone) => {
     }
 
     await bindDeviceToPhone(userId, rawPhone);
+    syncUserActivity().catch(() => {});
 
     return { success: true, session: data.session, user: data.user, isNewUser };
   } catch (error) {
     return { success: false, error: error.message };
+  }
+};
+
+/**
+ * Ensures an active Supabase session exists for the verified Admin phone so
+ * FCM push token registration and push notifications carry a valid JWT.
+ */
+export const ensureAdminSupabaseSession = async (rawAdminPhone) => {
+  try {
+    const { normalizedDigits, shortMobile, displayPhone, email } = normalizePhoneAccount(rawAdminPhone);
+    if (!normalizedDigits || normalizedDigits.length < 10 || !isAdminPhone(normalizedDigits)) {
+      return null;
+    }
+
+    const { data: existing } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    const existingUser = existing?.session?.user;
+    if (
+      existing?.session?.access_token &&
+      (String(existingUser?.email || "").toLowerCase() === email.toLowerCase() ||
+        existingUser?.app_metadata?.role === "admin" ||
+        existingUser?.app_metadata?.is_admin === true)
+    ) {
+      return existing.session;
+    }
+
+    const password = derivePhoneAuthSecret(normalizedDigits);
+    let { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error && (error.message || '').toLowerCase().includes('invalid login credentials')) {
+      const signUpRes = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            display_name: 'Admin',
+            mobile: shortMobile,
+            phone: displayPhone,
+            auth_type: 'admin_phone_otp',
+          },
+        },
+      });
+      if (!signUpRes.error) {
+        data = signUpRes.data;
+        if (!data?.session) {
+          const retry = await supabase.auth.signInWithPassword({ email, password });
+          if (!retry.error) data = retry.data;
+        }
+      }
+    }
+    return data?.session || null;
+  } catch (err) {
+    console.warn('Admin Supabase session note:', err?.message || err);
+    return null;
   }
 };
 
@@ -508,7 +562,7 @@ const fetchJsonWithTimeout = async (url, timeoutMs = 5000) => {
 };
 
 /**
- * Sync User Activity (IP, Location, Status)
+ * Sync User Activity (Network/ISP Tower Location, IP, Device Info, Status) — requires zero location permission.
  */
 export const syncUserActivity = async () => {
   try {
@@ -525,46 +579,133 @@ export const syncUserActivity = async () => {
       }
     } catch (_) {}
 
-    // 1. Fetch IP and Approx Location
-    let ipData = { ip: "N/A", latitude: 0, longitude: 0, city: "N/A", country: "India", countryCode: "IN" };
+    // 1. Fetch Network / ISP Tower Location & Coordinates without requesting location permission
+    let ipData = {
+      ip: "N/A",
+      latitude: 0,
+      longitude: 0,
+      city: "N/A",
+      region: "",
+      postal: "",
+      isp: "",
+      country: "India",
+      countryCode: "IN",
+      source: "network-isp",
+    };
+
     try {
-      // Primary: ipwho.is
-      const json = await fetchJsonWithTimeout('https://ipwho.is/', 5000);
-      if (json && json.success) {
+      // Primary: ipinfo.io (returns accurate IPv4 + carrier/ISP tower city, region, postal & exact lat,lng)
+      const jsonInfo = await fetchJsonWithTimeout('https://ipinfo.io/json', 5000);
+      if (jsonInfo && jsonInfo.loc) {
+        const [latStr, lngStr] = String(jsonInfo.loc).split(',');
+        const parsedLat = parseFloat(latStr);
+        const parsedLng = parseFloat(lngStr);
+        if (Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
           ipData = {
-              ip: json.ip,
-              city: json.city,
-              country: json.country || "India",
-              countryCode: json.country_code || "IN"
+            ip: jsonInfo.ip || "N/A",
+            latitude: parsedLat,
+            longitude: parsedLng,
+            city: jsonInfo.city || "N/A",
+            region: jsonInfo.region || "",
+            postal: jsonInfo.postal || "",
+            isp: jsonInfo.org || "",
+            country: jsonInfo.country === "IN" ? "India" : (jsonInfo.country || "India"),
+            countryCode: jsonInfo.country || "IN",
+            source: "network-isp",
           };
-      } else {
-          // Fallback: freeipapi.com
-          const json2 = await fetchJsonWithTimeout('https://freeipapi.com/api/json', 5000);
-          if (json2) {
-              ipData = {
-                  ip: json2.ipAddress,
-                  city: json2.cityName,
-                  country: json2.countryName || "India",
-                  countryCode: json2.countryCode || "IN"
-              };
-          }
+        }
       }
-    } catch (e) { 
-        console.log("IP Fetch note:", e?.message || e); 
+
+      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0)) {
+        // Fallback 1: ipwho.is
+        const json = await fetchJsonWithTimeout('https://ipwho.is/', 5000);
+        if (json && json.success) {
+          ipData = {
+            ip: ipData.ip !== "N/A" ? ipData.ip : (json.ip || "N/A"),
+            latitude: Number(json.latitude) || ipData.latitude || 0,
+            longitude: Number(json.longitude) || ipData.longitude || 0,
+            city: ipData.city !== "N/A" ? ipData.city : (json.city || "N/A"),
+            region: json.region || ipData.region || "",
+            postal: json.postal || ipData.postal || "",
+            isp: json.connection?.isp || json.connection?.org || ipData.isp || "",
+            country: json.country || ipData.country || "India",
+            countryCode: json.country_code || ipData.countryCode || "IN",
+            source: "network-isp",
+          };
+        }
+      }
+
+      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0)) {
+        // Fallback 2: freeipapi.com
+        const json2 = await fetchJsonWithTimeout('https://freeipapi.com/api/json', 5000);
+        if (json2) {
+          ipData = {
+            ip: ipData.ip !== "N/A" ? ipData.ip : (json2.ipAddress || "N/A"),
+            latitude: Number(json2.latitude) || ipData.latitude || 0,
+            longitude: Number(json2.longitude) || ipData.longitude || 0,
+            city: ipData.city !== "N/A" ? ipData.city : (json2.cityName || "N/A"),
+            region: json2.regionName || ipData.region || "",
+            postal: json2.zipCode || ipData.postal || "",
+            isp: ipData.isp || "",
+            country: json2.countryName || ipData.country || "India",
+            countryCode: json2.countryCode || ipData.countryCode || "IN",
+            source: "network-isp",
+          };
+        }
+      }
+
+      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0)) {
+        // Fallback 3: geojs.io
+        const json3 = await fetchJsonWithTimeout('https://get.geojs.io/v1/ip/geo.json', 5000);
+        if (json3) {
+          ipData = {
+            ip: ipData.ip !== "N/A" ? ipData.ip : (json3.ip || "N/A"),
+            latitude: Number(json3.latitude) || ipData.latitude || 0,
+            longitude: Number(json3.longitude) || ipData.longitude || 0,
+            city: ipData.city !== "N/A" ? ipData.city : (json3.city || "N/A"),
+            region: json3.region || ipData.region || "",
+            postal: ipData.postal || "",
+            isp: json3.organization || json3.organization_name || ipData.isp || "",
+            country: json3.country || ipData.country || "India",
+            countryCode: json3.country_code || ipData.countryCode || "IN",
+            source: "network-isp",
+          };
+        }
+      }
+    } catch (e) {
+      console.log("IP Fetch note:", e?.message || e);
     }
 
+    let networkType = "unknown";
+    try {
+      const { NativeModules, Platform } = require("react-native");
+      if (Platform.OS === "android") {
+        const netMod = NativeModules?.NetworkSecurityModule;
+        if (netMod && typeof netMod.getNetworkTransportInfo === "function") {
+          const tInfo = await netMod.getNetworkTransportInfo().catch(() => null);
+          if (tInfo?.transport) networkType = tInfo.transport;
+        }
+      }
+    } catch (_) {}
+
+    const AsyncStorage = require("@react-native-async-storage/async-storage").default;
     const DeviceInfo = require("react-native-device-info").default;
     const carrier = await DeviceInfo.getCarrier().catch(() => "");
     const isIndianCarrier = /jio|airtel|vi|vodafone|idea|bsnl|mtnl/i.test(carrier || "");
     const detectedCountry = isIndianCarrier ? "India" : (ipData.country || "India");
 
-    const AsyncStorage = require("@react-native-async-storage/async-storage").default;
     await AsyncStorage.setItem("DETECTED_COUNTRY", detectedCountry).catch(() => {});
 
-    // Minimize location telemetry: store coarse city/country only (no GPS latitude/longitude)
     const deviceInfo = {
       ipAddress: ipData.ip || "Unknown",
       city: ipData.city || "N/A",
+      region: ipData.region || "",
+      postal: ipData.postal || "",
+      isp: ipData.isp || "",
+      networkType,
+      latitude: ipData.latitude || 0,
+      longitude: ipData.longitude || 0,
+      locationSource: ipData.source || "network-isp",
       country: detectedCountry,
       countryCode: isIndianCarrier ? "IN" : (ipData.countryCode || "IN"),
       model: DeviceInfo.getModel(),

@@ -31,6 +31,8 @@ import {
     markQuestionsAsSeen,
     selectUnseenQuestions,
     normalizeQuestionKey,
+    QUIZ_AD_INTERVAL,
+    shouldTriggerQuizAd,
 } from "../services/quizService";
 
 const { width } = Dimensions.get("window");
@@ -730,14 +732,14 @@ export default function QuizScreen({ navigation, route }) {
             setTimeout(() => setCoinFeedback(null), 2500);
         }
 
-        // Ensure rewarded ad buffer is ready for every 5th question
+        // Ensure rewarded ad buffer is ready for every 2nd question
         preloadRewardedAds();
     };
 
     const handleNextQuestion = () => {
-        // Show 1 rewarded ad after every 5 quiz question attempts (answers earn quiz coins only, no +10 ad bonus)
+        // Show 1 rewarded ad after every 2 quiz question attempts
         const attempts = quizAttemptCountRef.current;
-        if (attempts > 0 && attempts % 5 === 0 && lastAdAttemptRef.current !== attempts) {
+        if (shouldTriggerQuizAd(attempts, lastAdAttemptRef.current, QUIZ_AD_INTERVAL)) {
             lastAdAttemptRef.current = attempts;
             showRewardedAd(() => {}, () => {}, () => {});
         }
@@ -1043,9 +1045,7 @@ export default function QuizScreen({ navigation, route }) {
                             <Text style={styles.nextBtnText}>
                                 {currentQuestionIndex >= activeQuestions.length - 1
                                     ? "View Results & Win 🏆"
-                                    : (quizAttemptCountRef.current > 0 &&
-                                       quizAttemptCountRef.current % 5 === 0 &&
-                                       lastAdAttemptRef.current !== quizAttemptCountRef.current
+                                    : (shouldTriggerQuizAd(quizAttemptCountRef.current, lastAdAttemptRef.current, QUIZ_AD_INTERVAL)
                                         ? "Next Question (Rewarded Ad) ➔"
                                         : "Next Question ➔")}
                             </Text>

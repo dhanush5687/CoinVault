@@ -9,6 +9,7 @@ import {
     ActivityIndicator,
     Alert,
     Image,
+    Linking,
     Platform,
     TextInput,
     Switch,
@@ -42,6 +43,14 @@ import {
 } from "../services/adminSessionService";
 import { registerAdminPushToken } from "../services/pushNotificationService";
 import {
+    DEFAULT_FUTURE_CONFIG,
+    extractPackageNameFromUrl,
+    fetchPlayStoreAppMeta,
+    getFutureConfig,
+    getInstallTrackingLogs,
+    saveFutureConfig,
+} from "../services/futureService";
+import {
     getInstalledVersionInfo,
     getAppVersionConfig,
     saveAppVersionConfig,
@@ -72,6 +81,9 @@ const classifyAdminTxSource = (t) => {
     }
     if (type.includes("game") || desc.includes("game complete") || desc.includes("completed ")) {
         return { key: "game", icon: "🎮", label: "Play Games Reward", color: "#ec4899" };
+    }
+    if (type.includes("install") || desc.includes("app install task")) {
+        return { key: "install_app", icon: "📲", label: "Install App Task", color: "#22c55e" };
     }
     if (type.includes("daily") || desc.includes("daily") || desc.includes("spin") || desc.includes("bonus")) {
         return { key: "daily", icon: "🎁", label: "Daily Spin Bonus", color: "#f59e0b" };
@@ -271,6 +283,23 @@ export default function AdminPanelScreen({ navigation }) {
     const [gamesToggleMap, setGamesToggleMap] = useState({ ...DEFAULT_GAMES_CONFIG.games });
     const [gamesSaving, setGamesSaving] = useState(false);
 
+    // Get Your Future & Install Apps Control State
+    const [futureEnabledInput, setFutureEnabledInput] = useState(DEFAULT_FUTURE_CONFIG.enabled);
+    const [futureButtonsInput, setFutureButtonsInput] = useState(DEFAULT_FUTURE_CONFIG.buttons);
+    const [installTasksInput, setInstallTasksInput] = useState(DEFAULT_FUTURE_CONFIG.installTasks);
+    const [installTrackingLogs, setInstallTrackingLogs] = useState([]);
+    const [futureSaving, setFutureSaving] = useState(false);
+    const [newBtnTitle, setNewBtnTitle] = useState("");
+    const [newBtnSubtitle, setNewBtnSubtitle] = useState("");
+    const [newBtnUrl, setNewBtnUrl] = useState("");
+    const [newBtnBadge, setNewBtnBadge] = useState("");
+    const [newTaskName, setNewTaskName] = useState("");
+    const [newTaskUrl, setNewTaskUrl] = useState("");
+    const [newTaskPkg, setNewTaskPkg] = useState("");
+    const [newTaskCoins, setNewTaskCoins] = useState("50");
+    const [newTaskKeepDays, setNewTaskKeepDays] = useState("7");
+    const [newTaskDesc, setNewTaskDesc] = useState("");
+
     // 🛡️ Enforce Server-Side Admin Authorization (F-12)
     useEffect(() => {
         let isMounted = true;
@@ -431,6 +460,20 @@ export default function AdminPanelScreen({ navigation }) {
                 setGamesRewardInput(String(gCfg.rewardCoins ?? 10));
                 setGamesDailyMaxInput(String(gCfg.dailyMaxRewards ?? 0));
                 setGamesToggleMap({ ...DEFAULT_GAMES_CONFIG.games, ...(gCfg.games || {}) });
+                setLoading(false);
+                setRefreshing(false);
+                return;
+            }
+
+            if (activeTab === "Future") {
+                const [fCfg, logs] = await Promise.all([
+                    getFutureConfig(),
+                    getInstallTrackingLogs(),
+                ]);
+                setFutureEnabledInput(fCfg.enabled === true);
+                setFutureButtonsInput(fCfg.buttons || DEFAULT_FUTURE_CONFIG.buttons);
+                setInstallTasksInput(fCfg.installTasks || DEFAULT_FUTURE_CONFIG.installTasks);
+                setInstallTrackingLogs(logs || []);
                 setLoading(false);
                 setRefreshing(false);
                 return;
@@ -1104,6 +1147,23 @@ export default function AdminPanelScreen({ navigation }) {
                         })
                         .eq("id", currentEditItem.id);
                 }
+
+                if (currentEditItem?.userId) {
+                    const { sendChatPushNotification } = require("../services/pushNotificationService");
+                    const amountLabel = isPayPal
+                        ? `$${currentEditItem.usdAmount || (currentEditItem.rupees * (0.48 / 45)).toFixed(2)} USD`
+                        : `₹${currentEditItem.rupees}`;
+                    sendChatPushNotification({
+                        target: "user",
+                        userId: currentEditItem.userId,
+                        userName: currentEditItem.name || "User",
+                        title: "✅ Payment Approved!",
+                        screen: "Wallet",
+                        highlightPaymentId: currentEditItem.id,
+                        message: `${amountLabel} (${currentEditItem.coins} Coins) paid! Ref: ${modalValue}`,
+                    }).catch(() => {});
+                }
+
                 Alert.alert("Success", `Request marked as Paid with ${isPayPal ? "PayPal Transaction ID" : "UTR ID"}`);
             } else if (modalType === "reject") {
                 if (currentEditItem.status === "Refunded") {
@@ -1859,7 +1919,53 @@ export default function AdminPanelScreen({ navigation }) {
             {item.deviceInfo ? (
                 <View style={styles.deviceBox}>
                     <Text style={styles.deviceText}>IP: {item.deviceInfo.ipAddress || item.deviceInfo.ip || "N/A"}</Text>
-                    <Text style={styles.deviceText}>Location: {item.deviceInfo.city || "N/A"} ({item.deviceInfo.latitude || "0"}, {item.deviceInfo.longitude || "0"})</Text>
+                    <Text style={styles.deviceText}>
+                        Location: {item.deviceInfo.city || "N/A"}
+                        {item.deviceInfo.region ? `, ${item.deviceInfo.region}` : ""}
+                        {item.deviceInfo.country ? `, ${item.deviceInfo.country}` : ""}
+                        {item.deviceInfo.postal ? ` (${item.deviceInfo.postal})` : ""}
+                        {item.deviceInfo.networkType === "cellular"
+                            ? " • Mobile Tower"
+                            : item.deviceInfo.networkType === "wifi"
+                            ? " • Wi-Fi"
+                            : " • Network"}
+                    </Text>
+                    {item.deviceInfo.isp ? (
+                        <Text style={styles.deviceText} numberOfLines={1}>
+                            ISP / Tower: {item.deviceInfo.isp}
+                        </Text>
+                    ) : null}
+                    {(() => {
+                        const rawLat = item.deviceInfo.latitude ?? item.latitude;
+                        const rawLng = item.deviceInfo.longitude ?? item.longitude;
+                        const hasCoords = rawLat !== undefined && rawLng !== undefined && (Number(rawLat) !== 0 || Number(rawLng) !== 0);
+                        const coordString = hasCoords ? `${rawLat}, ${rawLng}` : "N/A";
+                        return (
+                            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginVertical: 2 }}>
+                                <Text style={[styles.deviceText, { flex: 1, marginRight: 8 }]}>
+                                    Lat / Lng: {coordString}
+                                </Text>
+                                {hasCoords ? (
+                                    <View style={{ flexDirection: "row", gap: 8 }}>
+                                        <TouchableOpacity onPress={() => copyToClipboard(coordString, "Coordinates")}>
+                                            <Text style={styles.copyLabel}>Copy</Text>
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                            onPress={() =>
+                                                Linking.openURL(
+                                                    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                                                        `${rawLat},${rawLng}`
+                                                    )}`
+                                                ).catch(() => {})
+                                            }
+                                        >
+                                            <Text style={[styles.copyLabel, { color: "#4ade80" }]}>Map</Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                ) : null}
+                            </View>
+                        );
+                    })()}
                     <Text style={styles.deviceText}>Model: {item.deviceInfo.model || item.deviceInfo.deviceName || "N/A"}</Text>
                     <Text style={styles.deviceText}>Brand: {item.deviceInfo.brand || "N/A"}</Text>
                     <Text style={styles.deviceText}>OS: {item.deviceInfo.systemVersion || item.deviceInfo.osVersion || "N/A"}</Text>
@@ -2443,6 +2549,460 @@ export default function AdminPanelScreen({ navigation }) {
         </ScrollView>
     );
 
+    const handleSaveFutureConfig = async () => {
+        setFutureSaving(true);
+        const res = await saveFutureConfig({
+            enabled: futureEnabledInput,
+            buttons: futureButtonsInput,
+            installTasks: installTasksInput,
+        });
+        setFutureSaving(false);
+        if (res.success) {
+            setFutureButtonsInput(res.config.buttons);
+            setInstallTasksInput(res.config.installTasks);
+            Alert.alert("Saved 🔮", "Get Your Future buttons & Install App tasks published!");
+        } else {
+            Alert.alert("Error", "Failed to save Future settings: " + res.error);
+        }
+    };
+
+    const handleAddFutureButton = () => {
+        const cleanTitle = newBtnTitle.trim();
+        if (!cleanTitle) {
+            Alert.alert("Missing Title", "Please enter a button title.");
+            return;
+        }
+        const newBtn = {
+            id: `custom_${Date.now()}`,
+            title: cleanTitle,
+            subtitle: newBtnSubtitle.trim() || "Tap to open",
+            icon: "star-four-points",
+            color: "#38bdf8",
+            badge: newBtnBadge.trim() || "NEW",
+            route: "",
+            url: newBtnUrl.trim(),
+            enabled: true,
+            builtIn: false,
+        };
+        setFutureButtonsInput((prev) => [...prev, newBtn]);
+        setNewBtnTitle("");
+        setNewBtnSubtitle("");
+        setNewBtnUrl("");
+        setNewBtnBadge("");
+    };
+
+    const handleAddInstallTask = async () => {
+        const cleanName = newTaskName.trim();
+        const cleanUrl = newTaskUrl.trim();
+        if (!cleanName || !cleanUrl) {
+            Alert.alert("Missing Details", "Please enter App Name and Install Link URL.");
+            return;
+        }
+        const coinsNum = Math.max(0, parseInt(newTaskCoins, 10) || 50);
+        const parsedKeepDays = parseInt(newTaskKeepDays, 10);
+        const keepDaysNum =
+            newTaskKeepDays.trim() === "0"
+                ? 0
+                : Number.isFinite(parsedKeepDays) && parsedKeepDays >= 0
+                ? Math.min(parsedKeepDays, 60)
+                : 7;
+        const resolvedPkg = newTaskPkg.trim() || extractPackageNameFromUrl(cleanUrl);
+        const meta = await fetchPlayStoreAppMeta(resolvedPkg || cleanUrl).catch(() => ({}));
+        const newTask = {
+            id: `install_task_${Date.now()}`,
+            appName: cleanName,
+            description:
+                newTaskDesc.trim() ||
+                `Install ${cleanName} from Play Store and keep it installed for ${keepDaysNum} days to earn +${coinsNum} coins.`,
+            installUrl: cleanUrl,
+            packageName: resolvedPkg,
+            logoUrl: meta?.logoUrl || "",
+            rewardCoins: coinsNum,
+            keepDaysRequired: keepDaysNum,
+            instructions: `1. Tap Install App & install ${cleanName}\n2. Return to verify installation\n3. Keep the app installed for ${keepDaysNum} ${keepDaysNum === 1 ? "day" : "days"} to claim`,
+            icon: "google-play",
+            color: "#22c55e",
+            enabled: true,
+        };
+        setInstallTasksInput((prev) => [newTask, ...prev]);
+        setNewTaskName("");
+        setNewTaskUrl("");
+        setNewTaskPkg("");
+        setNewTaskCoins("50");
+        setNewTaskKeepDays("7");
+        setNewTaskDesc("");
+    };
+
+    const renderFutureSettings = () => (
+        <ScrollView style={styles.quizSettingsContainer} contentContainerStyle={{ padding: 15 }}>
+            <View style={styles.quizHeaderCard}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <Text style={styles.quizHeaderTitle}>Get Your Future Controller</Text>
+                    <View style={[styles.apiStatusBadge, { backgroundColor: futureEnabledInput ? "#14532d" : "#7f1d1d" }]}>
+                        <Text style={[styles.apiStatusText, { color: futureEnabledInput ? "#4ade80" : "#fca5a5" }]}>
+                            {futureEnabledInput ? "● Active" : "● Paused"}
+                        </Text>
+                    </View>
+                </View>
+                <Text style={styles.quizHeaderSub}>
+                    "Get Your Future" & all buttons start hidden (OFF) by default until you enable them here.
+                </Text>
+            </View>
+
+            <View style={styles.quizSectionCard}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={styles.quizSectionTitle}>1. Enable Get Your Future Screen</Text>
+                    <Switch
+                        value={futureEnabledInput}
+                        onValueChange={setFutureEnabledInput}
+                        trackColor={{ false: "#334155", true: "#22c55e" }}
+                    />
+                </View>
+            </View>
+
+            <View style={styles.quizSectionCard}>
+                <Text style={styles.quizSectionTitle}>2. Future Screen Buttons ({futureButtonsInput.length})</Text>
+                {futureButtonsInput.map((btn, idx) => (
+                    <View
+                        key={btn.id || idx}
+                        style={{
+                            paddingVertical: 10,
+                            borderBottomWidth: 1,
+                            borderBottomColor: "#1e293b",
+                        }}
+                    >
+                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                            <Text style={{ color: "#38bdf8", fontSize: 11, fontWeight: "700" }}>
+                                Button #{idx + 1} {idx === 0 ? "(1st Install Apps)" : ""}
+                            </Text>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                                {!btn.builtIn && (
+                                    <TouchableOpacity
+                                        onPress={() =>
+                                            setFutureButtonsInput((prev) => prev.filter((b) => b.id !== btn.id))
+                                        }
+                                    >
+                                        <Text style={{ color: "#ef4444", fontSize: 12, fontWeight: "700" }}>Remove</Text>
+                                    </TouchableOpacity>
+                                )}
+                                <Switch
+                                    value={btn.enabled === true}
+                                    onValueChange={(nextVal) =>
+                                        setFutureButtonsInput((prev) =>
+                                            prev.map((b) => (b.id === btn.id ? { ...b, enabled: nextVal } : b))
+                                        )
+                                    }
+                                    trackColor={{ false: "#334155", true: "#22c55e" }}
+                                />
+                            </View>
+                        </View>
+                        <TextInput
+                            style={[styles.quizTextInput, { marginTop: 6 }]}
+                            value={btn.title}
+                            onChangeText={(txt) =>
+                                setFutureButtonsInput((prev) =>
+                                    prev.map((b) => (b.id === btn.id ? { ...b, title: txt } : b))
+                                )
+                            }
+                            placeholder="Button Title"
+                            placeholderTextColor="#64748b"
+                        />
+                        <TextInput
+                            style={[styles.quizTextInput, { marginTop: 6 }]}
+                            value={btn.subtitle}
+                            onChangeText={(txt) =>
+                                setFutureButtonsInput((prev) =>
+                                    prev.map((b) => (b.id === btn.id ? { ...b, subtitle: txt } : b))
+                                )
+                            }
+                            placeholder="Subtitle"
+                            placeholderTextColor="#64748b"
+                        />
+                    </View>
+                ))}
+
+                <Text style={[styles.inputLabel, { marginTop: 12 }]}>+ Add New Future Button</Text>
+                <TextInput
+                    style={styles.quizTextInput}
+                    placeholder="New Button Title"
+                    placeholderTextColor="#64748b"
+                    value={newBtnTitle}
+                    onChangeText={setNewBtnTitle}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Subtitle / Description"
+                    placeholderTextColor="#64748b"
+                    value={newBtnSubtitle}
+                    onChangeText={setNewBtnSubtitle}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Target Link URL (e.g. https://... or coinvault://watch)"
+                    placeholderTextColor="#64748b"
+                    autoCapitalize="none"
+                    value={newBtnUrl}
+                    onChangeText={setNewBtnUrl}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Badge (optional, e.g. NEW)"
+                    placeholderTextColor="#64748b"
+                    value={newBtnBadge}
+                    onChangeText={setNewBtnBadge}
+                />
+                <TouchableOpacity
+                    style={[styles.addBtn, { marginHorizontal: 0, marginTop: 10 }]}
+                    onPress={handleAddFutureButton}
+                >
+                    <Text style={styles.addBtnText}>+ Add Button to List</Text>
+                </TouchableOpacity>
+            </View>
+
+            <View style={styles.quizSectionCard}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                    <Text style={styles.quizSectionTitle}>
+                        3. Install Apps Tasks ({installTasksInput.length})
+                    </Text>
+                    <TouchableOpacity
+                        onPress={() => {
+                            const existingIds = new Set(installTasksInput.map((t) => t.id));
+                            const merged = [
+                                ...installTasksInput,
+                                ...DEFAULT_FUTURE_CONFIG.installTasks.filter((t) => !existingIds.has(t.id)),
+                            ];
+                            setInstallTasksInput(merged);
+                        }}
+                    >
+                        <Text style={{ color: "#22c55e", fontSize: 12, fontWeight: "700" }}>
+                            + Load 6 Partner Apps
+                        </Text>
+                    </TouchableOpacity>
+                </View>
+                {installTasksInput.map((task) => (
+                    <View
+                        key={task.id}
+                        style={{
+                            paddingVertical: 10,
+                            borderBottomWidth: 1,
+                            borderBottomColor: "#1e293b",
+                        }}
+                    >
+                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                            {task.logoUrl ? (
+                                <Image
+                                    source={{ uri: task.logoUrl }}
+                                    style={{ width: 34, height: 34, borderRadius: 8, marginRight: 10, backgroundColor: "#0f172a" }}
+                                />
+                            ) : null}
+                            <View style={{ flex: 1, marginRight: 8 }}>
+                                <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14 }}>
+                                    {task.appName} (+{task.rewardCoins} 🪙 • {task.keepDaysRequired ?? 7}d keep)
+                                </Text>
+                                <Text style={{ color: "#38bdf8", fontSize: 11 }} numberOfLines={1}>
+                                    {task.packageName || task.installUrl}
+                                </Text>
+                            </View>
+                            <TouchableOpacity
+                                style={{ marginRight: 10 }}
+                                onPress={() =>
+                                    setInstallTasksInput((prev) => prev.filter((t) => t.id !== task.id))
+                                }
+                            >
+                                <Text style={{ color: "#ef4444", fontSize: 12, fontWeight: "700" }}>Delete</Text>
+                            </TouchableOpacity>
+                            <Switch
+                                value={task.enabled !== false}
+                                onValueChange={(nextVal) =>
+                                    setInstallTasksInput((prev) =>
+                                        prev.map((t) => (t.id === task.id ? { ...t, enabled: nextVal } : t))
+                                    )
+                                }
+                                trackColor={{ false: "#334155", true: "#22c55e" }}
+                            />
+                        </View>
+                        <View style={{ flexDirection: "row", marginTop: 8, gap: 10 }}>
+                            <View style={{ flex: 1 }}>
+                                <Text style={{ color: "#94a3b8", fontSize: 11, marginBottom: 4 }}>Reward Coins</Text>
+                                <TextInput
+                                    style={styles.quizTextInput}
+                                    keyboardType="number-pad"
+                                    value={task.rewardCoins !== undefined && task.rewardCoins !== null ? String(task.rewardCoins) : ""}
+                                    onChangeText={(txt) =>
+                                        setInstallTasksInput((prev) =>
+                                            prev.map((t) =>
+                                                t.id === task.id
+                                                    ? { ...t, rewardCoins: txt.replace(/[^0-9]/g, "") }
+                                                    : t
+                                            )
+                                        )
+                                    }
+                                    placeholder="50"
+                                    placeholderTextColor="#64748b"
+                                />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={{ color: "#94a3b8", fontSize: 11, marginBottom: 4 }}>Keep Days</Text>
+                                <TextInput
+                                    style={styles.quizTextInput}
+                                    keyboardType="number-pad"
+                                    value={
+                                        task.keepDaysRequired !== undefined && task.keepDaysRequired !== null
+                                            ? String(task.keepDaysRequired)
+                                            : "7"
+                                    }
+                                    onChangeText={(txt) =>
+                                        setInstallTasksInput((prev) =>
+                                            prev.map((t) =>
+                                                t.id === task.id
+                                                    ? { ...t, keepDaysRequired: txt.replace(/[^0-9]/g, "") }
+                                                    : t
+                                            )
+                                        )
+                                    }
+                                    placeholder="7"
+                                    placeholderTextColor="#64748b"
+                                />
+                            </View>
+                        </View>
+                    </View>
+                ))}
+
+                <Text style={[styles.inputLabel, { marginTop: 12 }]}>+ Add App Install Task</Text>
+                <TextInput
+                    style={styles.quizTextInput}
+                    placeholder="App Name (e.g. Sample App)"
+                    placeholderTextColor="#64748b"
+                    value={newTaskName}
+                    onChangeText={setNewTaskName}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Play Store / App Link (https://play.google.com/...)"
+                    placeholderTextColor="#64748b"
+                    autoCapitalize="none"
+                    value={newTaskUrl}
+                    onChangeText={setNewTaskUrl}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Android Package ID (optional, e.g. com.example.app)"
+                    placeholderTextColor="#64748b"
+                    autoCapitalize="none"
+                    value={newTaskPkg}
+                    onChangeText={setNewTaskPkg}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Reward Coins (e.g. 50)"
+                    placeholderTextColor="#64748b"
+                    keyboardType="number-pad"
+                    value={newTaskCoins}
+                    onChangeText={setNewTaskCoins}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Keep Days Required (default 7)"
+                    placeholderTextColor="#64748b"
+                    keyboardType="number-pad"
+                    value={newTaskKeepDays}
+                    onChangeText={setNewTaskKeepDays}
+                />
+                <TextInput
+                    style={[styles.quizTextInput, { marginTop: 6 }]}
+                    placeholder="Task Description (optional)"
+                    placeholderTextColor="#64748b"
+                    value={newTaskDesc}
+                    onChangeText={setNewTaskDesc}
+                />
+                <TouchableOpacity
+                    style={[styles.addBtn, { marginHorizontal: 0, marginTop: 10 }]}
+                    onPress={handleAddInstallTask}
+                >
+                    <Text style={styles.addBtnText}>+ Add Install Task</Text>
+                </TouchableOpacity>
+            </View>
+
+            <View style={styles.quizSectionCard}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                    <Text style={styles.quizSectionTitle}>
+                        4. Install Apps Tracking ({installTrackingLogs.length})
+                    </Text>
+                    <TouchableOpacity
+                        onPress={async () => {
+                            const logs = await getInstallTrackingLogs();
+                            setInstallTrackingLogs(logs || []);
+                        }}
+                    >
+                        <Text style={{ color: "#38bdf8", fontSize: 12, fontWeight: "700" }}>Refresh</Text>
+                    </TouchableOpacity>
+                </View>
+                {installTrackingLogs.length === 0 ? (
+                    <Text style={{ color: "#64748b", fontSize: 12 }}>
+                        No app install tracking events recorded yet.
+                    </Text>
+                ) : (
+                    installTrackingLogs.slice(0, 40).map((log, i) => {
+                        const statusColor =
+                            log.status === "claimed" || log.status === "ready"
+                                ? "#4ade80"
+                                : log.status === "uninstalled"
+                                ? "#f87171"
+                                : log.status === "keeping" || log.status === "returned"
+                                ? "#fbbf24"
+                                : "#38bdf8";
+                        const awaySec = Math.round(
+                            Number(log.awayDurationMs ?? log.awayMs ?? 0) / 1000
+                        );
+                        const daysKept = Number(log.daysKept || 0);
+                        const reqDays = Number.isFinite(Number(log.keepDaysRequired))
+                            ? Number(log.keepDaysRequired)
+                            : 7;
+                        return (
+                            <View
+                                key={`${log.userId}_${log.taskId}_${i}`}
+                                style={{
+                                    paddingVertical: 8,
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: "#1e293b",
+                                }}
+                            >
+                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                    <Text style={{ color: "#fff", fontWeight: "700", fontSize: 13 }}>
+                                        {log.appName || log.taskId}
+                                    </Text>
+                                    <Text style={{ color: statusColor, fontSize: 11, fontWeight: "800" }}>
+                                        {String(log.status || "started").toUpperCase()}
+                                    </Text>
+                                </View>
+                                <Text style={{ color: "#94a3b8", fontSize: 11, marginTop: 2 }}>
+                                    User: {log.userName || log.userId} • Day {daysKept}/{reqDays} • Away: {awaySec}s
+                                    {log.nativeVerified ? " • Package Verified" : ""}
+                                    {log.status === "uninstalled" ? " • Uninstalled Early" : ""}
+                                    {log.status === "claimed" ? ` • +${log.rewardCoins || 0} 🪙` : ""}
+                                </Text>
+                                {log.packageName ? (
+                                    <Text style={{ color: "#64748b", fontSize: 10 }}>
+                                        Pkg: {log.packageName}
+                                    </Text>
+                                ) : null}
+                            </View>
+                        );
+                    })
+                )}
+            </View>
+
+            <TouchableOpacity style={styles.saveQuizBtn} onPress={handleSaveFutureConfig} disabled={futureSaving}>
+                {futureSaving ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                    <Text style={styles.saveQuizBtnText}>💾 Save & Publish Future Controls</Text>
+                )}
+            </TouchableOpacity>
+            <View style={{ height: 40 }} />
+        </ScrollView>
+    );
+
     const renderVersionSettings = () => {
         const isHigher = compareVersions(latestVersionInput, installedAppInfo.version) > 0 ||
                          parseInt(latestVersionCodeInput, 10) > installedAppInfo.buildNumber;
@@ -2692,7 +3252,7 @@ export default function AdminPanelScreen({ navigation }) {
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.tabBarScroll}
                 >
-                    {["Pending", "Paid", "Users", "Duplicates", "Blocked", "Messages", "Chats", "Quiz", "Games", "Version"].map((tab) => (
+                    {["Pending", "Paid", "Users", "Duplicates", "Blocked", "Messages", "Chats", "Quiz", "Games", "Future", "Version"].map((tab) => (
                         <TouchableOpacity
                             key={tab}
                             style={[styles.tab, activeTab === tab && styles.activeTab]}
@@ -2870,6 +3430,8 @@ export default function AdminPanelScreen({ navigation }) {
                 renderQuizSettings()
             ) : activeTab === "Games" ? (
                 renderGamesSettings()
+            ) : activeTab === "Future" ? (
+                renderFutureSettings()
             ) : activeTab === "Version" ? (
                 renderVersionSettings()
             ) : (

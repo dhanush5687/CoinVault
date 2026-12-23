@@ -2,11 +2,48 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import EncryptedStorage from "react-native-encrypted-storage";
 import { getDatabase, ref, get, set, onValue, remove } from "@react-native-firebase/database";
 import DeviceInfo from "react-native-device-info";
+import { SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_OTP } from "@env";
 import { isAdminPhone } from "../config/adminConfig";
+import { supabase } from "../config/supabase";
 
 export const ADMIN_SESSION_STORAGE_KEY = "ADMIN_ACTIVE_SESSION";
 const ADMIN_REMOTE_SESSION_PATH = "/app_config/adminSession";
 const ADMIN_PUSH_TOKEN_PATH = "/app_config/pushTokens/admin";
+const CHAT_PUSH_ENDPOINT = `${String(SUPABASE_URL || "https://uwpnfnwqluxhzlnewcgp.supabase.co").replace(/\/+$/, "")}/functions/v1/send-chat-push`;
+
+const syncAdminSessionEdge = async (action, sessionRecord = {}) => {
+  try {
+    const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+    const accessToken = sessionData?.session?.access_token;
+    if (!accessToken) return false;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    try {
+      const res = await fetch(CHAT_PUSH_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+          ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
+        },
+        ...(controller ? { signal: controller.signal } : {}),
+        body: JSON.stringify({
+          action,
+          adminSessionId: sessionRecord.sessionId || "",
+          phone: sessionRecord.phone || "",
+          deviceId: sessionRecord.deviceId || "",
+          name: sessionRecord.name || "Admin",
+          adminProof: String(ADMIN_OTP || "").trim(),
+        }),
+      });
+      return res.ok;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+};
 
 const generateSessionId = () =>
   `adm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -47,12 +84,13 @@ export const claimAdminSession = async ({ adminId, phone, email, name }) => {
     JSON.stringify(sessionRecord)
   );
 
+  // Sync adminSession server-side (and promote caller role) before/alongside RTDB write
+  await syncAdminSessionEdge("claim_admin_session", sessionRecord);
+
   try {
     const db = getDatabase();
     await set(ref(db, ADMIN_REMOTE_SESSION_PATH), sessionRecord);
-  } catch (err) {
-    console.warn("Admin session remote sync note:", err?.message || err);
-  }
+  } catch (_) {}
 
   return sessionRecord;
 };
@@ -153,6 +191,8 @@ export const clearAdminSession = async ({ clearRemote = true } = {}) => {
 
   if (!clearRemote || !stored?.sessionId) return;
 
+  await syncAdminSessionEdge("clear_admin_session", stored);
+
   try {
     const db = getDatabase();
     const remoteSnap = await get(ref(db, ADMIN_REMOTE_SESSION_PATH));
@@ -163,7 +203,5 @@ export const clearAdminSession = async ({ clearRemote = true } = {}) => {
     if (tokenSnap.exists() && tokenSnap.val()?.sessionId === stored.sessionId) {
       await remove(ref(db, ADMIN_PUSH_TOKEN_PATH));
     }
-  } catch (err) {
-    console.warn("Clear remote admin session note:", err?.message || err);
-  }
+  } catch (_) {}
 };

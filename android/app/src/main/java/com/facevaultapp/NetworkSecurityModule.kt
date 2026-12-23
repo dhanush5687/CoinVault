@@ -2,6 +2,7 @@ package com.facevaultapp
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -280,6 +281,93 @@ class NetworkSecurityModule(reactContext: ReactApplicationContext) :
             } catch (e: Exception) {
                 promise.reject("SETTINGS_ERROR", e.message, e)
             }
+        }
+    }
+
+    @ReactMethod
+    fun isPackageInstalled(packageName: String, promise: Promise) {
+        try {
+            val cleanPkg = packageName.trim()
+            if (cleanPkg.isEmpty()) {
+                val emptyMap = Arguments.createMap().apply {
+                    putBoolean("installed", false)
+                    putInt("androidApi", Build.VERSION.SDK_INT)
+                    putDouble("firstInstallTime", 0.0)
+                    putDouble("lastUpdateTime", 0.0)
+                }
+                promise.resolve(emptyMap)
+                return
+            }
+
+            val pm = reactApplicationContext.packageManager
+            var installed = false
+            var firstInstallTime = 0.0
+            var lastUpdateTime = 0.0
+            try {
+                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(cleanPkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(cleanPkg, 0)
+                }
+                installed = true
+                firstInstallTime = pkgInfo.firstInstallTime.toDouble()
+                lastUpdateTime = pkgInfo.lastUpdateTime.toDouble()
+            } catch (_: PackageManager.NameNotFoundException) {
+                installed = pm.getLaunchIntentForPackage(cleanPkg) != null
+            }
+
+            val res = Arguments.createMap().apply {
+                putBoolean("installed", installed)
+                putInt("androidApi", Build.VERSION.SDK_INT)
+                putDouble("firstInstallTime", firstInstallTime)
+                putDouble("lastUpdateTime", lastUpdateTime)
+            }
+            promise.resolve(res)
+        } catch (e: Exception) {
+            val errMap = Arguments.createMap().apply {
+                putBoolean("installed", false)
+                putInt("androidApi", Build.VERSION.SDK_INT)
+                putDouble("firstInstallTime", 0.0)
+                putDouble("lastUpdateTime", 0.0)
+            }
+            promise.resolve(errMap)
+        }
+    }
+
+    @ReactMethod
+    fun getNetworkTransportInfo(promise: Promise) {
+        try {
+            val cm = reactApplicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            var transport = "unknown"
+            var hasInternet = false
+
+            val active = cm?.activeNetwork
+            val caps = if (active != null) cm?.getNetworkCapabilities(active) else null
+            if (caps != null) {
+                hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                transport = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                    else -> "other"
+                }
+            }
+
+            val out = Arguments.createMap().apply {
+                putString("transport", transport)
+                putBoolean("hasInternet", hasInternet)
+            }
+            promise.resolve(out)
+        } catch (_: Exception) {
+            val out = Arguments.createMap().apply {
+                putString("transport", "unknown")
+                putBoolean("hasInternet", false)
+            }
+            promise.resolve(out)
         }
     }
 }

@@ -160,10 +160,220 @@ Deno.serve(async (req) => {
     }
 
     const body = await req.json();
+    const action = cleanText(body?.action || "send", 32);
     const target = body?.target; // "admin" | "user"
     const requestedUserId = cleanText(body?.userId, 64);
+    const adminSessionId = cleanText(body?.adminSessionId, 80);
+    const adminProof = cleanText(body?.adminProof, 64);
+
+    const { accessToken, projectId } = await fetchGoogleAccessToken();
+
+    const envAdminPhones = String(Deno.env.get("ADMIN_PHONES") || "")
+      .split(",")
+      .map((p) => p.replace(/\\D/g, "").slice(-10))
+      .filter((p) => p.length >= 10);
+    const envAdminEmails = String(Deno.env.get("ADMIN_EMAILS") || "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const envAdminOtp = String(Deno.env.get("ADMIN_OTP") || "").trim();
+
+    const isConfiguredAdminIdentity = (extraPhone = "") => {
+      const callerEmail = String(caller.email || "").toLowerCase();
+      if (callerEmail && envAdminEmails.includes(callerEmail)) {
+        return true;
+      }
+      const phoneDigits = String(extraPhone || caller.phone || "").replace(/\\D/g, "").slice(-10);
+      if (phoneDigits && envAdminPhones.includes(phoneDigits)) {
+        return true;
+      }
+      return envAdminPhones.some(
+        (d) =>
+          callerEmail === \`phone.\${d}@coinvault.com\` ||
+          callerEmail === \`phone.91\${d}@coinvault.com\` ||
+          callerEmail === \`phone_\${d}@phone.coinvault.app\` ||
+          callerEmail === \`phone_91\${d}@phone.coinvault.app\`
+      );
+    };
+
+    const promoteCallerAsAdmin = async () => {
+      if (caller.app_metadata?.role === "admin" && caller.app_metadata?.is_admin === true) return;
+      try {
+        await sbAdmin.auth.admin.updateUserById(caller.id, {
+          app_metadata: { ...(caller.app_metadata || {}), role: "admin", is_admin: true },
+        });
+      } catch (_) {}
+    };
+
+    const verifyAdminCaller = async (extraPhone = ""): Promise<boolean> => {
+      if (caller.app_metadata?.role === "admin" || caller.app_metadata?.is_admin === true) {
+        return true;
+      }
+
+      if (envAdminOtp && adminProof === envAdminOtp && isConfiguredAdminIdentity(extraPhone)) {
+        await promoteCallerAsAdmin();
+        return true;
+      }
+
+      if (isConfiguredAdminIdentity(extraPhone)) {
+        const callerEmail = String(caller.email || "").toLowerCase();
+        if (envAdminEmails.includes(callerEmail)) {
+          await promoteCallerAsAdmin();
+          return true;
+        }
+      }
+
+      if (adminSessionId) {
+        const sessRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/adminSession.json\`, {
+          headers: { Authorization: \`Bearer \${accessToken}\` },
+        });
+        if (sessRes.ok) {
+          const remoteSess = await sessRes.json();
+          const remotePhoneDigits = String(remoteSess?.phone || "").replace(/\\D/g, "").slice(-10);
+          const callerEmail = String(caller.email || "").toLowerCase();
+          const matchesRemotePhoneEmail =
+            Boolean(remotePhoneDigits) &&
+            (callerEmail === \`phone.\${remotePhoneDigits}@coinvault.com\` ||
+              callerEmail === \`phone.91\${remotePhoneDigits}@coinvault.com\` ||
+              callerEmail === \`phone_\${remotePhoneDigits}@phone.coinvault.app\` ||
+              callerEmail === \`phone_91\${remotePhoneDigits}@phone.coinvault.app\`);
+          if (
+            remoteSess?.sessionId === adminSessionId &&
+            (remoteSess?.adminId === caller.id ||
+              matchesRemotePhoneEmail ||
+              !remoteSess?.adminId)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    if (action === "claim_admin_session") {
+      const reqPhone = cleanText(body?.phone, 32);
+      const isOk = await verifyAdminCaller(reqPhone);
+      if (!isOk || !adminSessionId) {
+        return new Response(JSON.stringify({ error: "Admin authorization required" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const sessRecord = {
+        sessionId: adminSessionId,
+        deviceId: cleanText(body?.deviceId, 80) || "admin-device",
+        phone: reqPhone,
+        adminId: caller.id,
+        email: caller.email || "",
+        name: cleanText(body?.name, 40) || "Admin",
+        loggedInAt: Date.now(),
+      };
+      const putRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/adminSession.json\`, {
+        method: "PUT",
+        headers: {
+          Authorization: \`Bearer \${accessToken}\`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(sessRecord),
+      });
+      return new Response(JSON.stringify({ claimed: putRes.ok }), {
+        status: putRes.ok ? 200 : 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (action === "clear_admin_session") {
+      const isOk = await verifyAdminCaller();
+      if (!isOk) {
+        return new Response(JSON.stringify({ error: "Admin authorization required" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const sessRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/adminSession.json\`, {
+        headers: { Authorization: \`Bearer \${accessToken}\` },
+      });
+      const remoteSess = sessRes.ok ? await sessRes.json() : null;
+      if (!adminSessionId || !remoteSess || remoteSess?.sessionId === adminSessionId) {
+        await fetch(\`\${FIREBASE_RTDB_URL}/app_config/adminSession.json\`, {
+          method: "DELETE",
+          headers: { Authorization: \`Bearer \${accessToken}\` },
+        }).catch(() => {});
+        await fetch(\`\${FIREBASE_RTDB_URL}/app_config/pushTokens/admin.json\`, {
+          method: "DELETE",
+          headers: { Authorization: \`Bearer \${accessToken}\` },
+        }).catch(() => {});
+      }
+      return new Response(JSON.stringify({ cleared: true }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (action === "register_token") {
+      const fcmToken = cleanText(body?.token, 512);
+      const platform = cleanText(body?.platform || "android", 24);
+      if (!fcmToken || (target !== "admin" && target !== "user")) {
+        return new Response(JSON.stringify({ error: "Invalid token registration payload" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      if (target === "admin") {
+        const isAdminCaller = await verifyAdminCaller();
+        if (!isAdminCaller) {
+          return new Response(JSON.stringify({ error: "Admin authorization required" }), {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const putRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/pushTokens/admin.json\`, {
+          method: "PUT",
+          headers: {
+            Authorization: \`Bearer \${accessToken}\`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            token: fcmToken,
+            sessionId: adminSessionId,
+            platform,
+            updatedAt: Date.now(),
+          }),
+        });
+        return new Response(JSON.stringify({ registered: putRes.ok }), {
+          status: putRes.ok ? 200 : 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const putRes = await fetch(
+        \`\${FIREBASE_RTDB_URL}/app_config/pushTokens/users/\${encodeURIComponent(caller.id)}.json\`,
+        {
+          method: "PUT",
+          headers: {
+            Authorization: \`Bearer \${accessToken}\`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            token: fcmToken,
+            userId: caller.id,
+            platform,
+            updatedAt: Date.now(),
+          }),
+        }
+      );
+      return new Response(JSON.stringify({ registered: putRes.ok }), {
+        status: putRes.ok ? 200 : 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const userName = cleanText(body?.userName || caller.user_metadata?.display_name || "User", 40) || "User";
     const msgText = cleanText(body?.message, 200);
+    const customTitle = cleanText(body?.title, 80);
+    const requestedScreen = cleanText(body?.screen, 32);
+    const highlightPaymentId = cleanText(body?.highlightPaymentId, 80);
 
     if ((target !== "admin" && target !== "user") || !msgText) {
       return new Response(JSON.stringify({ error: "Invalid target or empty message" }), {
@@ -174,16 +384,7 @@ Deno.serve(async (req) => {
 
     let userId = caller.id;
     if (target === "user") {
-      let isAdminCaller =
-        caller.app_metadata?.role === "admin" || caller.app_metadata?.is_admin === true;
-      if (!isAdminCaller) {
-        const { data: prof } = await sbAdmin
-          .from("profiles")
-          .select("is_admin")
-          .eq("id", caller.id)
-          .maybeSingle();
-        isAdminCaller = prof?.is_admin === true;
-      }
+      const isAdminCaller = await verifyAdminCaller();
       if (!isAdminCaller) {
         return new Response(JSON.stringify({ error: "Admin authorization required" }), {
           status: 403,
@@ -204,7 +405,6 @@ Deno.serve(async (req) => {
         ? "/app_config/pushTokens/admin.json"
         : \`/app_config/pushTokens/users/\${encodeURIComponent(userId)}.json\`;
 
-    const { accessToken, projectId } = await fetchGoogleAccessToken();
     const rtdbRes = await fetch(\`\${FIREBASE_RTDB_URL}\${tokenPath}\`, {
       headers: { Authorization: \`Bearer \${accessToken}\` },
     });
@@ -218,8 +418,11 @@ Deno.serve(async (req) => {
       );
     }
 
-    const title = target === "admin" ? \`💬 Message from \${userName}\` : "🎧 Support Team";
-    const screen = target === "admin" ? "AdminChat" : "Chat";
+    const title = customTitle || (target === "admin" ? \`💬 Message from \${userName}\` : "🎧 Support Team");
+    const allowedScreens = new Set(["Chat", "AdminChat", "Wallet"]);
+    const screen = allowedScreens.has(requestedScreen)
+      ? requestedScreen
+      : (target === "admin" ? "AdminChat" : "Chat");
 
     const fcmRes = await fetch(
       \`https://fcm.googleapis.com/v1/projects/\${projectId}/messages:send\`,
@@ -238,9 +441,14 @@ Deno.serve(async (req) => {
             },
             android: {
               priority: "HIGH",
+              ttl: "86400s",
               notification: {
                 channel_id: "chat_messages",
                 sound: "default",
+                default_sound: true,
+                default_vibrate_timings: true,
+                notification_priority: "PRIORITY_HIGH",
+                visibility: "PUBLIC",
               },
             },
             data: {
@@ -249,6 +457,7 @@ Deno.serve(async (req) => {
               userName,
               title,
               body: msgText,
+              ...(highlightPaymentId ? { highlightPaymentId } : {}),
             },
           },
         }),
@@ -328,6 +537,33 @@ async function main() {
   }
 
   try {
+    // Sync Admin allowlist/OTP secrets from local .env if present
+    try {
+      const envContent = await fs.readFile(path.join(process.cwd(), ".env"), "utf8");
+      const envVars = parseEnvFile(envContent);
+      const secretPairs = [];
+      if (envVars.ADMIN_PHONES) secretPairs.push(`ADMIN_PHONES=${envVars.ADMIN_PHONES}`);
+      if (envVars.ADMIN_EMAILS) secretPairs.push(`ADMIN_EMAILS=${envVars.ADMIN_EMAILS}`);
+      if (envVars.ADMIN_OTP) secretPairs.push(`ADMIN_OTP=${envVars.ADMIN_OTP}`);
+      if (secretPairs.length > 0) {
+        const secRes = spawnSync(
+          "npx",
+          [
+            "-y",
+            "supabase",
+            "secrets",
+            "set",
+            "--project-ref",
+            projectRef,
+            ...(yesFlag ? ["--yes"] : []),
+            ...secretPairs,
+          ],
+          { stdio: "inherit", env: process.env }
+        );
+        if (secRes.status !== 0) process.exit(secRes.status || 1);
+      }
+    } catch {}
+
     const deployArgs = [
       "-y",
       "supabase",

@@ -18,6 +18,16 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
 
+    <!-- Explicit package visibility for partner app install & 7-day retention verification (Android 11+) -->
+    <queries>
+        <package android:name="com.rappletech.kidslearning" />
+        <package android:name="com.aitradio" />
+        <package android:name="com.emojibattery" />
+        <package android:name="com.nutripulse" />
+        <package android:name="com.plantcareai" />
+        <package android:name="com.aipdfreaderspeech" />
+    </queries>
+
 
     <application
       android:name=".MainApplication"

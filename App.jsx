@@ -76,7 +76,7 @@ import ErrorBoundary from "./src/components/ErrorBoundary";
 import mobileAds from "react-native-google-mobile-ads";
 import { preloadRewardedAds, recoverRewardedAdsOnNetworkChange } from "./src/ads/RewardedAdManager";
 import { loadAppOpenAd, recoverAppOpenAdOnNetworkChange, showAppOpenAd } from "./src/ads/AppOpenManager";
-import { loadInterstitialAd, recoverInterstitialAdOnNetworkChange } from "./src/ads/InterstitialAdManager";
+import { loadInterstitialAd, recoverInterstitialAdOnNetworkChange, cancelPendingInterstitialAd } from "./src/ads/InterstitialAdManager";
 
 // Screens
 import SplashScreen from "./src/screens/SplashScreen";
@@ -98,18 +98,32 @@ import TicTacToeScreen from "./src/screens/games/TicTacToeScreen";
 import MathBlitzScreen from "./src/screens/games/MathBlitzScreen";
 import ReactionGameScreen from "./src/screens/games/ReactionGameScreen";
 import ColorSequenceScreen from "./src/screens/games/ColorSequenceScreen";
+import GetFutureScreen from "./src/screens/GetFutureScreen";
+import InstallAppsScreen from "./src/screens/InstallAppsScreen";
 
 // Components
 import ForceUpdateModal from "./src/components/ForceUpdateModal";
 import AdBlockerModal from "./src/components/AdBlockerModal";
+import BeautifulAlertHost from "./src/components/BeautifulAlert";
 import OnAirUpdateScreen from "./src/components/OnAirUpdateScreen";
 import { createResilientOtaResolver } from "./src/services/otaResolver";
 import { setActiveScreenName, startScreenTimeTracking } from "./src/services/screenTimeService";
-import { initPushNotifications } from "./src/services/pushNotificationService";
+import { initPushNotifications, wasNotificationRecentlyOpened } from "./src/services/pushNotificationService";
 import { isFullscreenAdRecentlyActive } from "./src/ads/adLifecycle";
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
+const NON_APP_OPEN_AD_ROUTES = new Set([
+    "Splash",
+    "Login",
+    "Signup",
+    "Email",
+    "Phone",
+    "OTP",
+    "AdminPanel",
+    "AdminChat",
+    "Chat",
+]);
 const IN_GAME_OR_MEDIA_ROUTES = new Set([
     "PlayGames",
     "MemoryGame",
@@ -151,9 +165,22 @@ function App() {
         let isCheckingOta = false;
         const { AppState } = require("react-native");
         const subscription = AppState.addEventListener("change", (nextAppState) => {
+            if (nextAppState === "background" || nextAppState === "inactive") {
+                mobileAds().setAppMuted?.(true)?.catch?.(() => {});
+                cancelPendingInterstitialAd();
+                return;
+            }
             if (nextAppState === "active") {
-                const inProtectedFlow = IN_GAME_OR_MEDIA_ROUTES.has(currentRouteRef.current);
-                if (!inProtectedFlow && !isFullscreenAdRecentlyActive(15000)) {
+                mobileAds().setAppMuted?.(false)?.catch?.(() => {});
+                const curRoute = currentRouteRef.current;
+                const inProtectedFlow =
+                    IN_GAME_OR_MEDIA_ROUTES.has(curRoute) ||
+                    NON_APP_OPEN_AD_ROUTES.has(curRoute);
+                if (
+                    !inProtectedFlow &&
+                    !wasNotificationRecentlyOpened(25000) &&
+                    !isFullscreenAdRecentlyActive(15000)
+                ) {
                     showAppOpenAd();
                 }
                 const now = Date.now();
@@ -281,6 +308,8 @@ function App() {
                         <Stack.Screen name="MathBlitzGame" component={MathBlitzScreen} options={{ gestureEnabled: false }} />
                         <Stack.Screen name="ReactionGame" component={ReactionGameScreen} options={{ gestureEnabled: false }} />
                         <Stack.Screen name="ColorSequenceGame" component={ColorSequenceScreen} options={{ gestureEnabled: false }} />
+                        <Stack.Screen name="GetFuture" component={GetFutureScreen} />
+                        <Stack.Screen name="InstallApps" component={InstallAppsScreen} />
 
                         {/* MAIN APP */}
                         <Stack.Screen name="MainTabs" component={TabNavigator} />
@@ -296,6 +325,7 @@ function App() {
                         }
                     }}
                 />
+                <BeautifulAlertHost />
             </SafeAreaProvider>
         </ErrorBoundary>
     );

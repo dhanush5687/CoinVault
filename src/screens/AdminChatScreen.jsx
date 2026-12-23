@@ -18,6 +18,16 @@ import { launchImageLibrary } from "react-native-image-picker";
 import database from "@react-native-firebase/database";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { sendChatPushNotification } from "../services/pushNotificationService";
+import { ChatLinkCard, LinkedChatText, ShareLinkModal } from "../components/ChatLinkComponents";
+import {
+    ChatMessageActionsModal,
+    ReplyInputBanner,
+    ReplyQuoteBlock,
+    buildDeletedMetadataUpdate,
+    buildReplyPayload,
+    copyChatMessageToClipboard,
+} from "../components/ChatMessageWidgets";
+import { buildChatLinkMessagePayload, buildEditedChatMessagePatch } from "../utils/chatLinks";
 import {
     startVoiceRecording,
     stopVoiceRecording,
@@ -32,9 +42,14 @@ export default function AdminChatScreen({ route, navigation }) {
     const [inputText, setInputText] = useState("");
     const [loading, setLoading] = useState(true);
 
-    // Image Modal
+    // Image & Link/Edit Modals
     const [modalVisible, setModalVisible] = useState(false);
     const [selectedImage, setSelectedImage] = useState(null);
+    const [linkModalVisible, setLinkModalVisible] = useState(false);
+    const [editingMessage, setEditingMessage] = useState(null);
+    const [editingLinkMessage, setEditingLinkMessage] = useState(null);
+    const [replyingTo, setReplyingTo] = useState(null);
+    const [actionMenuMessage, setActionMenuMessage] = useState(null);
 
     // Voice State
     const [isRecording, setIsRecording] = useState(false);
@@ -58,6 +73,8 @@ export default function AdminChatScreen({ route, navigation }) {
                     ...data[key]
                 })).sort((a, b) => a.timestamp - b.timestamp);
                 setMessages(msgList);
+            } else {
+                setMessages([]);
             }
             setLoading(false);
         });
@@ -89,8 +106,10 @@ export default function AdminChatScreen({ route, navigation }) {
             sender: "admin",
             timestamp: Date.now(),
             type: type,
+            ...(replyingTo ? { replyTo: replyingTo } : {}),
         };
 
+        let linkSummary = null;
         if (type === "text") {
             newMessage.text = content.trim();
         } else if (type === "image") {
@@ -100,13 +119,27 @@ export default function AdminChatScreen({ route, navigation }) {
             newMessage.audioUrl = content;
             newMessage.duration = duration;
             newMessage.text = "🎤 Voice Message";
+        } else if (type === "link") {
+            const linkPayload = buildChatLinkMessagePayload(content);
+            if (!linkPayload) return;
+            newMessage.url = linkPayload.url;
+            if (linkPayload.linkLabel) newMessage.linkLabel = linkPayload.linkLabel;
+            newMessage.text = linkPayload.text;
+            linkSummary = linkPayload.summary;
         }
 
         try {
             await database().ref(`/chats/${userId}/messages`).push(newMessage);
 
             // Update metadata so user gets in-app notification & background push notification
-            const summary = type === "image" ? "📷 Image" : type === "audio" ? "🎤 Voice Message" : content.trim();
+            const summary =
+                type === "image"
+                    ? "📷 Image"
+                    : type === "audio"
+                        ? "🎤 Voice Message"
+                        : type === "link"
+                            ? linkSummary
+                            : content.trim();
             await database().ref(`/chats/${userId}/metadata`).update({
                 lastMessage: summary,
                 lastTimestamp: Date.now(),
@@ -122,6 +155,7 @@ export default function AdminChatScreen({ route, navigation }) {
             }).catch(() => {});
 
             if (type === "text") setInputText("");
+            if (replyingTo) setReplyingTo(null);
         } catch (error) {
             Alert.alert("Error", "Failed to send message: " + (error?.message || "Unknown error"));
         }
@@ -203,7 +237,72 @@ export default function AdminChatScreen({ route, navigation }) {
         return `${mins}:${remSecs < 10 ? "0" : ""}${remSecs}`;
     };
 
-    const deleteMessage = (msgId) => {
+    const canEditMessage = (item) => {
+        if (!item || item.sender !== "admin") return false;
+        const isAudio = item.type === "audio" || Boolean(item.audioUrl);
+        return !isAudio;
+    };
+
+    const startEditingMessage = (item) => {
+        if (!canEditMessage(item)) return;
+        const isLink = item.type === "link" || Boolean(item.url);
+        if (isLink) {
+            setEditingMessage(null);
+            setEditingLinkMessage(item);
+            setLinkModalVisible(true);
+        } else {
+            setEditingLinkMessage(null);
+            setEditingMessage(item);
+            setInputText(item.text === "📷 Image" ? "" : String(item.text || ""));
+        }
+    };
+
+    const cancelEditing = () => {
+        setEditingMessage(null);
+        setEditingLinkMessage(null);
+        setInputText("");
+    };
+
+    const saveEditedMessage = async (targetItem, nextValue) => {
+        const patch = buildEditedChatMessagePatch(targetItem, nextValue);
+        if (!patch) {
+            Alert.alert("Invalid Message", "Message text cannot be empty.");
+            return;
+        }
+        const { summary, ...dbPatch } = patch;
+        try {
+            await database().ref(`/chats/${userId}/messages/${targetItem.id}`).update(dbPatch);
+            if (messages.length > 0 && messages[messages.length - 1]?.id === targetItem.id) {
+                await database().ref(`/chats/${userId}/metadata`).update({
+                    lastMessage: summary,
+                    lastTimestamp: Date.now(),
+                });
+            }
+            setEditingMessage(null);
+            setEditingLinkMessage(null);
+            setInputText("");
+        } catch (error) {
+            Alert.alert("Error", "Failed to edit message: " + (error?.message || "Unknown error"));
+        }
+    };
+
+    const scrollToMessageById = (targetId) => {
+        if (!targetId || !flatListRef.current) return;
+        const idx = messages.findIndex((m) => m.id === targetId);
+        if (idx >= 0) {
+            try {
+                flatListRef.current.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
+            } catch (_) {}
+        }
+    };
+
+    const handleMessageLongPress = (item) => {
+        setActionMenuMessage(item);
+    };
+
+    const deleteMessage = (targetOrId) => {
+        const msgId = typeof targetOrId === "string" ? targetOrId : targetOrId?.id;
+        if (!msgId) return;
         Alert.alert(
             "Delete Message?",
             "Are you sure you want to delete this message?",
@@ -215,6 +314,15 @@ export default function AdminChatScreen({ route, navigation }) {
                     onPress: async () => {
                         try {
                             await database().ref(`/chats/${userId}/messages/${msgId}`).remove();
+                            if (editingMessage?.id === msgId) cancelEditing();
+                            if (replyingTo?.id === msgId) setReplyingTo(null);
+                            if (messages.length > 0 && messages[messages.length - 1]?.id === msgId) {
+                                const remaining = messages.filter((m) => m.id !== msgId);
+                                await database()
+                                    .ref(`/chats/${userId}/metadata`)
+                                    .update(buildDeletedMetadataUpdate(remaining))
+                                    .catch(() => {});
+                            }
                         } catch (error) {
                             Alert.alert("Error", "Failed to delete message");
                         }
@@ -251,11 +359,13 @@ export default function AdminChatScreen({ route, navigation }) {
         const isAdmin = item.sender === "admin";
         const isImage = item.type === "image" || Boolean(item.imageUrl);
         const isAudio = item.type === "audio" || Boolean(item.audioUrl);
+        const isLink = item.type === "link" || Boolean(item.url);
         const isPlayingThis = playingMessageId === item.id;
 
         return (
             <TouchableOpacity
-                onLongPress={() => deleteMessage(item.id)}
+                onLongPress={() => handleMessageLongPress(item)}
+                delayLongPress={240}
                 activeOpacity={0.85}
                 style={[
                     styles.messageContainer,
@@ -266,10 +376,18 @@ export default function AdminChatScreen({ route, navigation }) {
                     styles.messageBubble,
                     isAdmin ? styles.adminBubble : styles.userBubble
                 ]}>
+                    <ReplyQuoteBlock
+                        replyTo={item.replyTo}
+                        isOwnMessage={isAdmin}
+                        viewerRole="admin"
+                        onPress={() => scrollToMessageById(item.replyTo?.id)}
+                    />
                     {isImage ? (
                         <TouchableOpacity
                             activeOpacity={0.9}
+                            delayLongPress={240}
                             onPress={() => openImage(item.imageUrl)}
+                            onLongPress={() => handleMessageLongPress(item)}
                             style={styles.imageWrapper}
                         >
                             <Image
@@ -278,16 +396,28 @@ export default function AdminChatScreen({ route, navigation }) {
                                 resizeMode="cover"
                             />
                             {item.text && item.text !== "📷 Image" ? (
-                                <Text style={[isAdmin ? styles.adminText : styles.userText, { marginTop: 6 }]}>
-                                    {item.text}
-                                </Text>
+                                <LinkedChatText
+                                    text={item.text}
+                                    style={[isAdmin ? styles.adminText : styles.userText, { marginTop: 6 }]}
+                                    navigation={navigation}
+                                />
                             ) : null}
                         </TouchableOpacity>
+                    ) : isLink ? (
+                        <ChatLinkCard
+                            url={item.url}
+                            label={item.linkLabel}
+                            isOwn={isAdmin}
+                            navigation={navigation}
+                            onLongPress={() => handleMessageLongPress(item)}
+                        />
                     ) : isAudio ? (
                         <TouchableOpacity
                             style={styles.audioRow}
                             activeOpacity={0.8}
+                            delayLongPress={240}
                             onPress={() => handlePlayAudio(item.id, item.audioUrl)}
+                            onLongPress={() => handleMessageLongPress(item)}
                         >
                             <View style={[styles.playBtnCircle, isPlayingThis && styles.playingBtnCircle]}>
                                 <MaterialCommunityIcons
@@ -311,13 +441,28 @@ export default function AdminChatScreen({ route, navigation }) {
                             />
                         </TouchableOpacity>
                     ) : (
-                        <Text style={isAdmin ? styles.adminText : styles.userText}>
-                            {item.text}
-                        </Text>
+                        <LinkedChatText
+                            text={item.text}
+                            style={isAdmin ? styles.adminText : styles.userText}
+                            navigation={navigation}
+                        />
                     )}
-                    <Text style={styles.timeText}>
-                        {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </Text>
+                    <View style={styles.metaRow}>
+                        {canEditMessage(item) ? (
+                            <TouchableOpacity
+                                style={styles.editInlineBtn}
+                                onPress={() => startEditingMessage(item)}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            >
+                                <MaterialCommunityIcons name="pencil-outline" size={12} color="rgba(255,255,255,0.75)" />
+                                <Text style={styles.editInlineText}>Edit</Text>
+                            </TouchableOpacity>
+                        ) : null}
+                        <Text style={styles.timeText}>
+                            {item.edited ? "Edited • " : ""}
+                            {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </Text>
+                    </View>
                 </View>
             </TouchableOpacity>
         );
@@ -375,41 +520,87 @@ export default function AdminChatScreen({ route, navigation }) {
                         </TouchableOpacity>
                     </View>
                 ) : (
-                    <View style={styles.inputArea}>
-                        {/* 📷 IMAGE ATTACH BUTTON */}
-                        <TouchableOpacity
-                            style={styles.attachBtn}
-                            onPress={pickImage}
-                            activeOpacity={0.7}
-                        >
-                            <MaterialCommunityIcons name="image-plus" size={26} color="#38bdf8" />
-                        </TouchableOpacity>
+                    <>
+                        {editingMessage ? (
+                            <View style={styles.editingBanner}>
+                                <MaterialCommunityIcons name="pencil-outline" size={16} color="#38bdf8" style={{ marginRight: 8 }} />
+                                <View style={{ flex: 1 }}>
+                                    <Text style={styles.editingBannerTitle}>Editing message</Text>
+                                    <Text style={styles.editingBannerPreview} numberOfLines={1}>
+                                        {editingMessage.text}
+                                    </Text>
+                                </View>
+                                <TouchableOpacity onPress={cancelEditing} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <MaterialCommunityIcons name="close" size={18} color="#94a3b8" />
+                                </TouchableOpacity>
+                            </View>
+                        ) : (
+                            <ReplyInputBanner
+                                replyTo={replyingTo}
+                                viewerRole="admin"
+                                onCancel={() => setReplyingTo(null)}
+                            />
+                        )}
+                        <View style={styles.inputArea}>
+                            {/* 📷 IMAGE ATTACH BUTTON */}
+                            {!editingMessage ? (
+                                <>
+                                    <TouchableOpacity
+                                        style={styles.attachBtn}
+                                        onPress={pickImage}
+                                        activeOpacity={0.7}
+                                    >
+                                        <MaterialCommunityIcons name="image-plus" size={26} color="#38bdf8" />
+                                    </TouchableOpacity>
 
-                        {/* 🎙️ VOICE RECORD BUTTON */}
-                        <TouchableOpacity
-                            style={styles.attachBtn}
-                            onPress={startRecording}
-                            activeOpacity={0.7}
-                        >
-                            <MaterialCommunityIcons name="microphone" size={26} color="#38bdf8" />
-                        </TouchableOpacity>
+                                    {/* 🎙️ VOICE RECORD BUTTON */}
+                                    <TouchableOpacity
+                                        style={styles.attachBtn}
+                                        onPress={startRecording}
+                                        activeOpacity={0.7}
+                                    >
+                                        <MaterialCommunityIcons name="microphone" size={26} color="#38bdf8" />
+                                    </TouchableOpacity>
 
-                        <TextInput
-                            style={styles.input}
-                            placeholder="Reply to user..."
-                            placeholderTextColor="#94a3b8"
-                            value={inputText}
-                            onChangeText={setInputText}
-                            multiline
-                        />
-                        <TouchableOpacity
-                            style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
-                            onPress={() => sendMessage("text", inputText)}
-                            disabled={!inputText.trim()}
-                        >
-                            <MaterialCommunityIcons name="send" size={22} color="#fff" />
-                        </TouchableOpacity>
-                    </View>
+                                    {/* 🔗 SHARE HYPERLINK BUTTON */}
+                                    <TouchableOpacity
+                                        style={styles.attachBtn}
+                                        onPress={() => {
+                                            setEditingLinkMessage(null);
+                                            setLinkModalVisible(true);
+                                        }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <MaterialCommunityIcons name="link-variant" size={24} color="#38bdf8" />
+                                    </TouchableOpacity>
+                                </>
+                            ) : null}
+
+                            <TextInput
+                                style={styles.input}
+                                placeholder={editingMessage ? "Edit message..." : "Reply to user..."}
+                                placeholderTextColor="#94a3b8"
+                                value={inputText}
+                                onChangeText={setInputText}
+                                multiline
+                            />
+                            <TouchableOpacity
+                                style={[
+                                    styles.sendBtn,
+                                    editingMessage && { backgroundColor: "#16a34a" },
+                                    !inputText.trim() && styles.sendBtnDisabled,
+                                ]}
+                                onPress={() =>
+                                    editingMessage
+                                        ? saveEditedMessage(editingMessage, inputText)
+                                        : sendMessage("text", inputText)
+                                }
+                                disabled={!inputText.trim()}
+                            >
+                                <MaterialCommunityIcons name={editingMessage ? "check" : "send"} size={22} color="#fff" />
+                            </TouchableOpacity>
+                        </View>
+                    </>
                 )}
             </KeyboardAvoidingView>
 
@@ -433,6 +624,42 @@ export default function AdminChatScreen({ route, navigation }) {
                     )}
                 </View>
             </Modal>
+
+            <ShareLinkModal
+                visible={linkModalVisible}
+                onClose={() => {
+                    setLinkModalVisible(false);
+                    setEditingLinkMessage(null);
+                }}
+                onSend={(linkPayload) =>
+                    editingLinkMessage
+                        ? saveEditedMessage(editingLinkMessage, linkPayload)
+                        : sendMessage("link", linkPayload)
+                }
+                showAppShortcuts={true}
+                initialUrl={editingLinkMessage?.url || ""}
+                initialLabel={editingLinkMessage?.linkLabel || ""}
+                titleText={editingLinkMessage ? "Edit Hyperlink" : "Share Hyperlink"}
+                submitLabel={editingLinkMessage ? "Save Link" : "Send Link"}
+            />
+
+            <ChatMessageActionsModal
+                visible={Boolean(actionMenuMessage)}
+                item={actionMenuMessage}
+                viewerRole="admin"
+                canEdit={canEditMessage(actionMenuMessage)}
+                onClose={() => setActionMenuMessage(null)}
+                onReply={(item) => {
+                    cancelEditing();
+                    setReplyingTo(buildReplyPayload(item, userName || "User"));
+                }}
+                onCopy={(item) => copyChatMessageToClipboard(item)}
+                onEdit={(item) => {
+                    setReplyingTo(null);
+                    startEditingMessage(item);
+                }}
+                onDelete={(item) => deleteMessage(item)}
+            />
         </SafeAreaView>
     );
 }
@@ -627,5 +854,44 @@ const styles = StyleSheet.create({
     fullScreenImage: {
         width: "92%",
         height: "80%",
+    },
+    metaRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        marginTop: 4,
+        gap: 8,
+    },
+    editInlineBtn: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "rgba(255,255,255,0.12)",
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    editInlineText: {
+        color: "rgba(255,255,255,0.85)",
+        fontSize: 10,
+        fontWeight: "600",
+        marginLeft: 3,
+    },
+    editingBanner: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "#0f172a",
+        borderTopWidth: 1,
+        borderTopColor: "#38bdf8",
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+    },
+    editingBannerTitle: {
+        color: "#38bdf8",
+        fontSize: 11,
+        fontWeight: "700",
+    },
+    editingBannerPreview: {
+        color: "#cbd5e1",
+        fontSize: 12,
     },
 });

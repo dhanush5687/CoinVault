@@ -9,6 +9,7 @@ import {
     TouchableOpacity,
     Dimensions,
     Alert,
+    AppState,
     BackHandler,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -25,6 +26,11 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import { supabase } from "../config/supabase";
 import { syncUserActivity } from "../services/supabaseService";
 import { subscribeToSupportChat } from "../services/chatService";
+import { wasNotificationRecentlyOpened } from "../services/pushNotificationService";
+import {
+    markApprovedPaymentSeen,
+    subscribeToApprovedPayments,
+} from "../services/paymentNotificationService";
 import { QUIZ_CATEGORIES } from "./QuizScreen";
 import AdmobBannerCard from "../components/AdmobBannerCard";
 
@@ -35,6 +41,7 @@ export default function HomeScreen({ navigation }) {
     const [profileCompleted, setProfileCompleted] = useState(false);
     const [showAllGames, setShowAllGames] = useState(false);
     const [unreadSupportMessage, setUnreadSupportMessage] = useState(null);
+    const [approvedPaymentBanner, setApprovedPaymentBanner] = useState(null);
 
     const comingSoon = () => {
         Alert.alert(
@@ -47,19 +54,48 @@ export default function HomeScreen({ navigation }) {
     // Show Interstitial on Home Focus (Popup) & every 2 minutes + Hardware Back Handler
     useFocusEffect(
         useCallback(() => {
-            // Show App Open on Focus
-            showAppOpenAd();
+            if (!wasNotificationRecentlyOpened(25000)) {
+                showAppOpenAd();
+            }
 
-            // Initial popup ad after 12 seconds to prevent overlapping full-screen ads
-            const initialTimer = setTimeout(() => {
-                showInterstitialAd();
-            }, 12000);
+            let initialTimer = null;
+            let interval = null;
 
-            // Repeat every 2 minutes
-            const interval = setInterval(() => {
-                console.log("⏰ 2-Min Popup Timer Triggered");
-                showInterstitialAd();
-            }, 120000); // 120,000ms = 2 minutes
+            const startPopupTimers = () => {
+                if (initialTimer) clearTimeout(initialTimer);
+                if (interval) clearInterval(interval);
+                if (AppState.currentState && AppState.currentState !== "active") return;
+
+                initialTimer = setTimeout(() => {
+                    if (!AppState.currentState || AppState.currentState === "active") {
+                        showInterstitialAd();
+                    }
+                }, 12000);
+
+                interval = setInterval(() => {
+                    if (!AppState.currentState || AppState.currentState === "active") {
+                        console.log("⏰ 2-Min Popup Timer Triggered");
+                        showInterstitialAd();
+                    }
+                }, 120000);
+            };
+
+            const stopPopupTimers = () => {
+                if (initialTimer) clearTimeout(initialTimer);
+                if (interval) clearInterval(interval);
+                initialTimer = null;
+                interval = null;
+            };
+
+            startPopupTimers();
+
+            const appStateSub = AppState.addEventListener("change", (nextState) => {
+                if (nextState === "active") {
+                    startPopupTimers();
+                } else {
+                    stopPopupTimers();
+                }
+            });
 
             // Hardware back press on Home tab prompts to exit app
             const onBackPress = () => {
@@ -73,16 +109,21 @@ export default function HomeScreen({ navigation }) {
             const backSubscription = BackHandler.addEventListener("hardwareBackPress", onBackPress);
 
             return () => {
-                clearTimeout(initialTimer);
-                clearInterval(interval);
+                stopPopupTimers();
+                appStateSub?.remove?.();
                 backSubscription.remove();
             };
         }, [])
     );
 
     useEffect(() => {
+        const paymentSub = subscribeToApprovedPayments((summary) => {
+            setApprovedPaymentBanner(summary?.latest ? summary : null);
+        });
+
         const unsubscribeFocus = navigation.addListener("focus", () => {
             loadProfile();
+            paymentSub.refresh();
         });
 
         // 💬 Realtime listener for Support message replies from admin
@@ -97,13 +138,14 @@ export default function HomeScreen({ navigation }) {
         return () => {
             unsubscribeFocus();
             unsubscribeChat();
+            paymentSub.unsubscribe();
         };
     }, [navigation]);
 
     // Load profile from Supabase
     const loadProfile = async () => {
         try {
-            syncUserActivity(); // 🚀 Sync Device/IP/Location
+            syncUserActivity(); // 🚀 Sync Device/IP/Network Tower Location
             const { data: { user } } = await supabase.auth.getUser();
             if (!user) return;
 
@@ -156,6 +198,47 @@ export default function HomeScreen({ navigation }) {
                     </View>
                     <Text style={styles.sub}>Let’s earn some coins today</Text>
                 </View>
+
+                {/* 💰 Admin Approved Payment Alert Card */}
+                {approvedPaymentBanner?.latest && (
+                    <TouchableOpacity
+                        style={styles.approvedPaymentCard}
+                        activeOpacity={0.85}
+                        onPress={() => {
+                            const target = approvedPaymentBanner.latest;
+                            setApprovedPaymentBanner(null);
+                            markApprovedPaymentSeen(target.ackKey);
+                            navigation.navigate("Wallet", {
+                                highlightPaymentId: target.id,
+                                highlightTimestamp: Date.now(),
+                            });
+                        }}
+                    >
+                        <View style={styles.approvedPaymentIconBox}>
+                            <MaterialCommunityIcons name="check-decagram" size={26} color="#22c55e" />
+                        </View>
+                        <View style={styles.supportAlertTextCol}>
+                            <View style={styles.supportAlertHeaderRow}>
+                                <Text style={styles.approvedPaymentTitle}>Payment Approved!</Text>
+                                <View style={styles.approvedPaymentBadge}>
+                                    <Text style={styles.approvedPaymentBadgeText}>
+                                        {approvedPaymentBanner.unseenCount > 1
+                                            ? `${approvedPaymentBanner.unseenCount} PAID`
+                                            : "PAID"}
+                                    </Text>
+                                </View>
+                            </View>
+                            <Text style={styles.approvedPaymentSubtitle} numberOfLines={1}>
+                                {approvedPaymentBanner.latest.amountDisplay} ({approvedPaymentBanner.latest.coins} Coins) via {approvedPaymentBanner.latest.methodLabel}
+                                {approvedPaymentBanner.latest.utrId ? ` • Ref: ${approvedPaymentBanner.latest.utrId}` : ""}
+                            </Text>
+                            <Text style={styles.approvedPaymentHint}>
+                                Tap to view & highlight in Wallet →
+                            </Text>
+                        </View>
+                        <MaterialCommunityIcons name="chevron-right" size={24} color="#22c55e" />
+                    </TouchableOpacity>
+                )}
 
                 {/* 💬 Support New Message Alert Card */}
                 {unreadSupportMessage && (
@@ -212,7 +295,10 @@ export default function HomeScreen({ navigation }) {
                         </View>
                     </TouchableOpacity>
 
-                    <TouchableOpacity style={styles.actionBtnAlt} onPress={comingSoon}>
+                    <TouchableOpacity
+                        style={styles.actionBtnAlt}
+                        onPress={() => navigation.navigate("GetFuture")}
+                    >
                         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                             <MaterialCommunityIcons name="crystal-ball" size={20} color="#fff" style={{ marginRight: 6 }} />
                             <Text style={styles.actionText}>Get Your Future</Text>
@@ -512,4 +598,60 @@ const styles = StyleSheet.create({
 
     dailyTitle: { color: "#facc15", fontSize: 16, fontWeight: "700" },
     dailyText: { color: "#fff", marginTop: 5, fontSize: 13 },
+
+    // 💰 Approved Payment Alert Card
+    approvedPaymentCard: {
+        marginHorizontal: 15,
+        marginBottom: 14,
+        backgroundColor: "#0f2419",
+        borderRadius: 14,
+        padding: 14,
+        flexDirection: "row",
+        alignItems: "center",
+        borderWidth: 1.5,
+        borderColor: "#22c55e",
+        shadowColor: "#22c55e",
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 8,
+        elevation: 6,
+    },
+    approvedPaymentIconBox: {
+        width: 44,
+        height: 44,
+        borderRadius: 22,
+        backgroundColor: "rgba(34, 197, 94, 0.16)",
+        justifyContent: "center",
+        alignItems: "center",
+        marginRight: 12,
+        borderWidth: 1,
+        borderColor: "rgba(34, 197, 94, 0.45)",
+    },
+    approvedPaymentTitle: {
+        color: "#ecfdf5",
+        fontSize: 15,
+        fontWeight: "bold",
+    },
+    approvedPaymentBadge: {
+        backgroundColor: "#16a34a",
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    approvedPaymentBadgeText: {
+        color: "#fff",
+        fontSize: 10,
+        fontWeight: "800",
+    },
+    approvedPaymentSubtitle: {
+        color: "#bbf7d0",
+        fontSize: 13,
+        fontWeight: "600",
+    },
+    approvedPaymentHint: {
+        color: "#4ade80",
+        fontSize: 11,
+        fontWeight: "700",
+        marginTop: 3,
+    },
 });
