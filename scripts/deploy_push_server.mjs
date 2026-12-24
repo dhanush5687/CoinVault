@@ -130,6 +130,25 @@ Deno.serve(async (req) => {
     return new Response("pong", { status: 200, headers: corsHeaders });
   }
 
+  if (req.method === "GET" && url.pathname.endsWith("/version-config")) {
+    try {
+      const { accessToken } = await fetchGoogleAccessToken();
+      const verRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/version.json\`, {
+        headers: { Authorization: \`Bearer \${accessToken}\` },
+      });
+      const verData = verRes.ok ? await verRes.json() : null;
+      return new Response(JSON.stringify({ config: verData || null }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    } catch (err) {
+      return new Response(
+        JSON.stringify({ config: null, error: err instanceof Error ? err.message : String(err) }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+  }
+
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
       status: 405,
@@ -308,6 +327,243 @@ Deno.serve(async (req) => {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
+    }
+
+    if (action === "send_user_chat_message") {
+      const rawMsg = body?.message && typeof body.message === "object" ? body.message : {};
+      const msgType = cleanText(rawMsg.type || "text", 24) || "text";
+      const safeTimestamp = Number(rawMsg.timestamp) || Date.now();
+      const safeText = cleanText(
+        rawMsg.text || (msgType === "image" ? "📷 Image" : msgType === "audio" ? "🎤 Voice Message" : ""),
+        2000
+      );
+      if (!safeText) {
+        return new Response(JSON.stringify({ saved: false, error: "Empty message" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const senderLabel =
+        cleanText(body?.userName || caller.user_metadata?.display_name || caller.phone || "User", 40) || "User";
+      const safePayload: Record<string, unknown> = {
+        sender: "user",
+        senderId: caller.id,
+        timestamp: safeTimestamp,
+        type: msgType,
+        text: safeText,
+      };
+      if (typeof rawMsg.imageUrl === "string" && rawMsg.imageUrl.length > 0) {
+        safePayload.imageUrl = rawMsg.imageUrl;
+      }
+      if (typeof rawMsg.audioUrl === "string" && rawMsg.audioUrl.length > 0) {
+        safePayload.audioUrl = rawMsg.audioUrl;
+        if (rawMsg.duration !== undefined) safePayload.duration = Number(rawMsg.duration) || 0;
+      }
+      if (rawMsg.replyTo && typeof rawMsg.replyTo === "object") {
+        safePayload.replyTo = rawMsg.replyTo;
+      }
+
+      const msgRes = await fetch(
+        \`\${FIREBASE_RTDB_URL}/chats/\${encodeURIComponent(caller.id)}/messages.json\`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: \`Bearer \${accessToken}\`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(safePayload),
+        }
+      );
+      if (!msgRes.ok) {
+        const errText = await msgRes.text().catch(() => "");
+        return new Response(JSON.stringify({ saved: false, error: errText || "Chat write failed" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const summary = cleanText(body?.summary || safeText, 200);
+      await fetch(
+        \`\${FIREBASE_RTDB_URL}/chats/\${encodeURIComponent(caller.id)}/metadata.json\`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: \`Bearer \${accessToken}\`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            lastMessage: summary,
+            lastTimestamp: safeTimestamp,
+            unreadByAdmin: true,
+            userName: senderLabel,
+            userId: caller.id,
+          }),
+        }
+      );
+
+      // Deliver push to active Admin device
+      const adminTokenRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/pushTokens/admin.json\`, {
+        headers: { Authorization: \`Bearer \${accessToken}\` },
+      });
+      const adminTokenData = adminTokenRes.ok ? await adminTokenRes.json() : null;
+      const adminFcmToken = adminTokenData?.token;
+      let sent = false;
+      if (adminFcmToken) {
+        const pushTitle = \`💬 Message from \${senderLabel}\`;
+        const fcmRes = await fetch(
+          \`https://fcm.googleapis.com/v1/projects/\${projectId}/messages:send\`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: \`Bearer \${accessToken}\`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              message: {
+                token: adminFcmToken,
+                notification: { title: pushTitle, body: summary },
+                android: {
+                  priority: "HIGH",
+                  ttl: "86400s",
+                  notification: {
+                    channel_id: "chat_messages",
+                    sound: "default",
+                    default_sound: true,
+                    default_vibrate_timings: true,
+                    notification_priority: "PRIORITY_HIGH",
+                    visibility: "PUBLIC",
+                  },
+                },
+                data: {
+                  screen: "AdminChat",
+                  userId: caller.id,
+                  userName: senderLabel,
+                  title: pushTitle,
+                  body: summary,
+                },
+              },
+            }),
+          }
+        );
+        sent = fcmRes.ok;
+      }
+
+      return new Response(JSON.stringify({ saved: true, sent, userId: caller.id }), {
+        status: 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (action === "publish_version_config") {
+      const isAdminCaller = await verifyAdminCaller();
+      if (!isAdminCaller) {
+        return new Response(JSON.stringify({ error: "Admin authorization required" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const cfg = body?.config && typeof body.config === "object" ? body.config : {};
+      const nextConfig = {
+        latestVersion: cleanText(cfg.latestVersion, 24) || "1.0",
+        latestVersionCode: Math.max(1, parseInt(String(cfg.latestVersionCode || 1), 10) || 1),
+        minRequiredVersion: cleanText(cfg.minRequiredVersion, 24) || "1.0",
+        minRequiredVersionCode: Math.max(1, parseInt(String(cfg.minRequiredVersionCode || 1), 10) || 1),
+        forceUpdate: Boolean(cfg.forceUpdate),
+        title: cleanText(cfg.title, 80) || "Update Required! 🚀",
+        message: cleanText(cfg.message, 260) || "A new version of CoinVault is available on Google Play Store. Please update now to continue.",
+        releaseNotes: String(cfg.releaseNotes || "").slice(0, 600),
+        updateUrl: cleanText(cfg.updateUrl, 200) || "market://details?id=com.facevaultapp",
+        playStoreUrl: cleanText(cfg.playStoreUrl, 200) || "https://play.google.com/store/apps/details?id=com.facevaultapp",
+        lastUpdated: Date.now(),
+      };
+
+      const saveRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/version.json\`, {
+        method: "PUT",
+        headers: {
+          Authorization: \`Bearer \${accessToken}\`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(nextConfig),
+      });
+      if (!saveRes.ok) {
+        const errBody = await saveRes.text().catch(() => "");
+        return new Response(JSON.stringify({ saved: false, error: errBody || "RTDB write failed" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      let pushedCount = 0;
+      let totalTokens = 0;
+      if (body?.sendPush === true) {
+        const tokensRes = await fetch(\`\${FIREBASE_RTDB_URL}/app_config/pushTokens/users.json\`, {
+          headers: { Authorization: \`Bearer \${accessToken}\` },
+        });
+        const tokensMap = tokensRes.ok ? (await tokensRes.json()) || {} : {};
+        const tokenList = Array.from(
+          new Set(
+            Object.values(tokensMap)
+              .map((entry: any) => (typeof entry?.token === "string" ? entry.token.trim() : ""))
+              .filter(Boolean)
+          )
+        );
+        totalTokens = tokenList.length;
+
+        const pushTitle = cleanText(nextConfig.title, 80) || "Update Available 🚀";
+        const pushBody = cleanText(nextConfig.message, 200) || \`Update to v\${nextConfig.latestVersion} on Google Play Store.\`;
+        for (const token of tokenList) {
+          try {
+            const fcmRes = await fetch(
+              \`https://fcm.googleapis.com/v1/projects/\${projectId}/messages:send\`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: \`Bearer \${accessToken}\`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  message: {
+                    token,
+                    notification: {
+                      title: pushTitle,
+                      body: pushBody,
+                    },
+                    android: {
+                      priority: "HIGH",
+                      ttl: "86400s",
+                      notification: {
+                        channel_id: "chat_messages",
+                        sound: "default",
+                        default_sound: true,
+                        default_vibrate_timings: true,
+                        notification_priority: "PRIORITY_HIGH",
+                        visibility: "PUBLIC",
+                      },
+                    },
+                    data: {
+                      type: "force_update",
+                      screen: "ForceUpdate",
+                      title: pushTitle,
+                      body: pushBody,
+                      latestVersion: nextConfig.latestVersion,
+                      forceUpdate: String(nextConfig.forceUpdate),
+                      updateUrl: nextConfig.updateUrl,
+                      playStoreUrl: nextConfig.playStoreUrl,
+                    },
+                  },
+                }),
+              }
+            );
+            if (fcmRes.ok) pushedCount += 1;
+          } catch (_) {}
+        }
+      }
+
+      return new Response(
+        JSON.stringify({ saved: true, pushedCount, totalTokens, config: nextConfig }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     if (action === "register_token") {

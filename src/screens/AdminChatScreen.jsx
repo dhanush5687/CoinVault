@@ -37,7 +37,9 @@ import {
 } from "../services/voiceService";
 
 export default function AdminChatScreen({ route, navigation }) {
-    const { userId, userName } = route.params;
+    const userId = route?.params?.userId;
+    const initialUserName = route?.params?.userName || "User";
+    const [userName, setUserName] = useState(initialUserName);
     const [messages, setMessages] = useState([]);
     const [inputText, setInputText] = useState("");
     const [loading, setLoading] = useState(true);
@@ -60,12 +62,31 @@ export default function AdminChatScreen({ route, navigation }) {
     const flatListRef = useRef();
 
     useEffect(() => {
+        if (!userId) {
+            setLoading(false);
+            navigation.goBack();
+            return undefined;
+        }
         const chatRef = database().ref(`/chats/${userId}/messages`);
 
         // Mark as read when admin opens the chat
         database().ref(`/chats/${userId}/metadata`).update({ unreadByAdmin: false });
 
-        chatRef.on("value", (snapshot) => {
+        if (!route?.params?.userName || route?.params?.userName === "Unknown User") {
+            database()
+                .ref(`/users/${userId}`)
+                .once("value")
+                .then((snap) => {
+                    if (snap.exists()) {
+                        const u = snap.val() || {};
+                        const resolved = u.full_name || u.name || u.display_name || u.mobile || u.email;
+                        if (resolved) setUserName(resolved);
+                    }
+                })
+                .catch(() => {});
+        }
+
+        const onChatValue = (snapshot) => {
             if (snapshot.exists()) {
                 const data = snapshot.val();
                 const msgList = Object.keys(data).map(key => ({
@@ -77,11 +98,12 @@ export default function AdminChatScreen({ route, navigation }) {
                 setMessages([]);
             }
             setLoading(false);
-        });
+        };
+        chatRef.on("value", onChatValue);
 
         return () => {
             stopVoiceAudio();
-            chatRef.off();
+            chatRef.off("value", onChatValue);
             if (recordTimerRef.current) clearInterval(recordTimerRef.current);
         };
     }, [userId]);

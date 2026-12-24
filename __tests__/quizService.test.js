@@ -3,8 +3,13 @@ import axios from 'axios';
 import {
   balanceCorrectAnswerIndices,
   fetchOpenTdbQuestions,
+  formatLockCountdown,
+  getQuizLockState,
   markQuestionsAsSeen,
   QUIZ_AD_INTERVAL,
+  QUIZ_LOCK_DURATION_MS,
+  QUIZ_MAX_QUESTIONS_BEFORE_LOCK,
+  recordQuizQuestionAttempt,
   shouldTriggerQuizAd,
 } from '../src/services/quizService';
 
@@ -105,5 +110,43 @@ describe('quizService answer distribution and non-repeating questions', () => {
     expect(shouldTriggerQuizAd(4, 2)).toBe(true);
     expect(shouldTriggerQuizAd(5, 4)).toBe(false);
     expect(shouldTriggerQuizAd(6, 4)).toBe(true);
+  });
+
+  test('locks quiz for 10 minutes after 50 questions and unlocks cleanly after 10 minutes expire', async () => {
+    await AsyncStorage.clear();
+    expect(QUIZ_MAX_QUESTIONS_BEFORE_LOCK).toBe(50);
+    expect(QUIZ_LOCK_DURATION_MS).toBe(10 * 60 * 1000);
+
+    const startMs = 1700000000000;
+    for (let i = 1; i <= 49; i += 1) {
+      const res = await recordQuizQuestionAttempt(startMs + i * 1000);
+      expect(res.isLocked).toBe(false);
+      expect(res.answeredCount).toBe(i);
+    }
+
+    // 50th question locks for 10 minutes
+    const fiftieth = await recordQuizQuestionAttempt(startMs + 50000);
+    expect(fiftieth.isLocked).toBe(true);
+    expect(fiftieth.justLocked).toBe(true);
+    expect(fiftieth.answeredCount).toBe(50);
+    expect(fiftieth.remainingMs).toBe(10 * 60 * 1000);
+    expect(formatLockCountdown(fiftieth.remainingMs)).toBe('10:00');
+
+    // Midway check (~4m elapsed -> ~6m remaining) stays locked
+    const midway = await getQuizLockState(startMs + 50000 + 4 * 60 * 1000);
+    expect(midway.isLocked).toBe(true);
+    expect(formatLockCountdown(midway.remainingMs)).toBe('06:00');
+
+    // Attempting 51st while locked does not bypass lock
+    const blockedAttempt = await recordQuizQuestionAttempt(startMs + 50000 + 5 * 60 * 1000);
+    expect(blockedAttempt.isLocked).toBe(true);
+    expect(blockedAttempt.justLocked).toBe(false);
+
+    // After full 10 minutes, lock expires and counter resets to 0
+    const unlocked = await getQuizLockState(startMs + 50000 + 10 * 60 * 1000 + 100);
+    expect(unlocked.isLocked).toBe(false);
+    expect(unlocked.justUnlocked).toBe(true);
+    expect(unlocked.answeredCount).toBe(0);
+    expect(formatLockCountdown(0)).toBe('00:00');
   });
 });

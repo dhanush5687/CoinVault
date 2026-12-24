@@ -23,6 +23,7 @@ import {
 
 const LIVE_BANNER_ID = ADMOB_BANNER_ID || "ca-app-pub-2490251867268823/5116361111";
 import { preloadRewardedAds, showRewardedAd } from "../ads/RewardedAdManager";
+import { recordUserActivity } from "../services/userActivityService";
 import { reportAdHostNetworkError } from "../services/adBlockerDetectionService";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 
@@ -192,6 +193,7 @@ export default function WatchScreen({ navigation }) {
 
         setIsLoadingAd(true);
         earnedThisAdRef.current = false;
+        recordUserActivity("WATCH_AD_START", "Started Watch & Earn Ad", `Remaining ads today: ${remainingAds}/${DAILY_MAX_ADS}`, { screen: "Watch" });
 
         showRewardedAd(
             async () => {
@@ -202,6 +204,7 @@ export default function WatchScreen({ navigation }) {
             () => {
                 setIsLoadingAd(false);
                 setNoAdsVisible(true);
+                recordUserActivity("WATCH_AD_FAILED", "Watch & Earn Ad Unavailable", "No rewarded ad fill ready", { screen: "Watch" });
             },
             async (didEarn) => {
                 setIsLoadingAd(false);

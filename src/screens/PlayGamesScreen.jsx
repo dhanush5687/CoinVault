@@ -14,6 +14,7 @@ import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityI
 import AdmobBannerCard from "../components/AdmobBannerCard";
 import { preloadRewardedAds } from "../ads/RewardedAdManager";
 import { loadInterstitialAd } from "../ads/InterstitialAdManager";
+import { recordUserActivity } from "../services/userActivityService";
 import {
   GAME_DEFINITIONS,
   DEFAULT_GAMES_CONFIG,
@@ -65,6 +66,7 @@ export default function PlayGamesScreen({ navigation }) {
       );
       return;
     }
+    recordUserActivity("GAME_OPEN", `Opened Game: ${game.title}`, `Route: ${game.route}`, { screen: game.route });
     navigation.navigate(game.route);
   };
 

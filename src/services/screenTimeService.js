@@ -2,6 +2,12 @@ import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getDatabase, ref, get, update, increment } from "@react-native-firebase/database";
 import { supabase } from "../config/supabase";
+import {
+  closeActivitySession,
+  recordScreenView,
+  setActivityUserId,
+  startActivitySession,
+} from "./userActivityService";
 
 const FLUSH_INTERVAL_MS = 30000;
 const DAILY_STORAGE_PREFIX = "USER_SCREEN_TIME_DAILY_";
@@ -41,6 +47,7 @@ export const formatScreenTime = (totalSeconds) => {
 export const setActiveScreenName = (routeName) => {
   if (routeName && typeof routeName === "string") {
     currentRouteName = routeName;
+    recordScreenView(routeName).catch(() => {});
   }
 };
 
@@ -70,6 +77,7 @@ export const flushScreenTime = async ({ resetSession = false } = {}) => {
     const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
     const userId = sessionData?.session?.user?.id;
     if (!userId) return;
+    setActivityUserId(userId);
 
     const db = getDatabase();
     if (verifiedActiveUid !== userId) {
@@ -117,6 +125,9 @@ export const startScreenTimeTracking = () => {
   isStarted = true;
   currentAppState = AppState.currentState || "active";
   activeSinceMs = currentAppState === "active" ? Date.now() : 0;
+  if (currentAppState === "active") {
+    startActivitySession({ reason: "app_open", entryScreen: currentRouteName }).catch(() => {});
+  }
 
   const appStateSub = AppState.addEventListener("change", (nextState) => {
     const prevState = currentAppState;
@@ -124,10 +135,16 @@ export const startScreenTimeTracking = () => {
 
     if (prevState === "active" && nextState !== "active") {
       flushScreenTime({ resetSession: true });
+      closeActivitySession({ reason: "background" }).catch(() => {});
       activeSinceMs = 0;
     } else if (prevState !== "active" && nextState === "active") {
       activeSinceMs = Date.now();
       sessionSeconds = 0;
+      startActivitySession({
+        reason: "app_foreground",
+        entryScreen: currentRouteName,
+        forceNew: true,
+      }).catch(() => {});
     }
   });
 
@@ -141,6 +158,7 @@ export const startScreenTimeTracking = () => {
     appStateSub.remove();
     clearInterval(intervalId);
     flushScreenTime({ resetSession: true });
+    closeActivitySession({ reason: "unmount" }).catch(() => {});
     isStarted = false;
     stopCallback = null;
   };

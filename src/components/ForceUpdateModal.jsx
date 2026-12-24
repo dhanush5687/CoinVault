@@ -20,13 +20,22 @@ import {
     openPlayStore,
 } from "../services/appUpdateService";
 
-export default function ForceUpdateModal() {
+const ADMIN_EXEMPT_ROUTES = new Set([
+    "AdminPanel",
+    "AdminUserDetail",
+    "AdminUserActivity",
+    "AdminChat",
+]);
+
+export default function ForceUpdateModal({ currentRoute } = {}) {
     const [updateInfo, setUpdateInfo] = useState(null);
     const [visible, setVisible] = useState(false);
 
     useEffect(() => {
+        let isMounted = true;
         const applyCheck = () => {
             checkAppVersionStatus().then((info) => {
+                if (!isMounted) return;
                 if (info?.isUpdateAvailable) {
                     setUpdateInfo(info);
                     setVisible(true);
@@ -46,8 +55,9 @@ export default function ForceUpdateModal() {
             }
         });
 
-        // Realtime subscription from Firebase
+        // Realtime subscription from Firebase + Supabase auth + FCM push refresh
         const unsubscribe = subscribeToVersionUpdates((info) => {
+            if (!isMounted) return;
             if (info?.isUpdateAvailable) {
                 setUpdateInfo(info);
                 setVisible(true);
@@ -56,15 +66,24 @@ export default function ForceUpdateModal() {
             }
         });
 
+        // Periodic backup check while hidden in case RTDB listener paused offline
+        const intervalId = setInterval(() => {
+            applyCheck();
+        }, 60000);
+
         return () => {
+            isMounted = false;
             appStateSub.remove();
             unsubscribe();
+            clearInterval(intervalId);
         };
     }, []);
 
+    const isAdminExempt = Boolean(currentRoute && ADMIN_EXEMPT_ROUTES.has(currentRoute));
+
     // Intercept Android hardware back press when force update is active
     useEffect(() => {
-        if (!visible || !updateInfo?.isForceUpdate) return;
+        if (!visible || isAdminExempt || !updateInfo?.isForceUpdate) return;
 
         const onBackPress = () => {
             Alert.alert(
@@ -87,9 +106,9 @@ export default function ForceUpdateModal() {
 
         const subscription = BackHandler.addEventListener("hardwareBackPress", onBackPress);
         return () => subscription.remove();
-    }, [visible, updateInfo]);
+    }, [visible, isAdminExempt, updateInfo]);
 
-    if (!visible || !updateInfo) return null;
+    if (!visible || !updateInfo || isAdminExempt) return null;
 
     const isForce = updateInfo.isForceUpdate;
 
@@ -123,7 +142,7 @@ export default function ForceUpdateModal() {
 
                     {/* TITLE */}
                     <Text style={styles.title}>
-                        {isForce ? "Update Required! 🚀" : "New Update Available! ✨"}
+                        {updateInfo.title || (isForce ? "Update Required! 🚀" : "New Update Available! ✨")}
                     </Text>
 
                     {/* VERSION COMPARISON BADGE */}

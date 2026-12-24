@@ -89,6 +89,8 @@ import WatchScreen from "./src/screens/WatchScreen";
 import SpinWheel from "./src/screens/DailyBonusScreen";
 import SignupScreen from "./src/screens/SignupScreen";
 import AdminPanelScreen from "./src/screens/AdminPanelScreen";
+import AdminUserDetailScreen from "./src/screens/AdminUserDetailScreen";
+import AdminUserActivityScreen from "./src/screens/AdminUserActivityScreen";
 import ChatScreen from "./src/screens/ChatScreen";
 import AdminChatScreen from "./src/screens/AdminChatScreen";
 import QuizScreen from "./src/screens/QuizScreen";
@@ -121,6 +123,8 @@ const NON_APP_OPEN_AD_ROUTES = new Set([
     "Phone",
     "OTP",
     "AdminPanel",
+    "AdminUserDetail",
+    "AdminUserActivity",
     "AdminChat",
     "Chat",
 ]);
@@ -296,6 +300,8 @@ function App() {
                         <Stack.Screen name="OTP" component={OTPScreen} />
 
                         <Stack.Screen name="AdminPanel" component={AdminPanelScreen} />
+                        <Stack.Screen name="AdminUserDetail" component={AdminUserDetailScreen} />
+                        <Stack.Screen name="AdminUserActivity" component={AdminUserActivityScreen} />
 
                         <Stack.Screen name="Watch" component={WatchScreen} />
                         <Stack.Screen name="SpinWheel" component={SpinWheel} />
@@ -316,7 +322,7 @@ function App() {
                     </Stack.Navigator>
                 </NavigationContainer>
                 <InAppNotificationBanner navigationRef={navigationRef} />
-                <ForceUpdateModal />
+                <ForceUpdateModal currentRoute={currentRoute} />
                 <AdBlockerModal
                     currentRoute={currentRoute}
                     onExitPlay={() => {

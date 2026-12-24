@@ -9,6 +9,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.net.InetAddress
@@ -357,15 +358,38 @@ class NetworkSecurityModule(reactContext: ReactApplicationContext) :
                 }
             }
 
+            var networkOperator = ""
+            var simOperator = ""
+            var networkCountryIso = ""
+            var mccMnc = ""
+            try {
+                val tm = reactApplicationContext
+                    .getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                if (tm != null) {
+                    networkOperator = tm.networkOperatorName?.trim() ?: ""
+                    simOperator = tm.simOperatorName?.trim() ?: ""
+                    networkCountryIso = tm.networkCountryIso?.trim() ?: ""
+                    mccMnc = tm.networkOperator?.trim() ?: ""
+                }
+            } catch (_: Exception) {}
+
             val out = Arguments.createMap().apply {
                 putString("transport", transport)
                 putBoolean("hasInternet", hasInternet)
+                putString("networkOperator", networkOperator)
+                putString("simOperator", simOperator)
+                putString("networkCountryIso", networkCountryIso)
+                putString("mccMnc", mccMnc)
             }
             promise.resolve(out)
         } catch (_: Exception) {
             val out = Arguments.createMap().apply {
                 putString("transport", "unknown")
                 putBoolean("hasInternet", false)
+                putString("networkOperator", "")
+                putString("simOperator", "")
+                putString("networkCountryIso", "")
+                putString("mccMnc", "")
             }
             promise.resolve(out)
         }

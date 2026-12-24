@@ -462,7 +462,97 @@ export async function saveQuizConfig(config) {
 }
 
 export const QUIZ_AD_INTERVAL = 2;
+export const QUIZ_MAX_QUESTIONS_BEFORE_LOCK = 50;
+export const QUIZ_LOCK_DURATION_MS = 10 * 60 * 1000;
+const QUIZ_LOCK_STORAGE_KEY = "QUIZ_50Q_LOCK_STATE_V1";
 
 export const shouldTriggerQuizAd = (attemptCount, lastAdAttempt, interval = QUIZ_AD_INTERVAL) =>
     attemptCount > 0 && attemptCount % interval === 0 && lastAdAttempt !== attemptCount;
+
+export function formatLockCountdown(remainingMs) {
+    const totalSec = Math.max(0, Math.ceil((Number(remainingMs) || 0) / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export async function getQuizLockState(nowMs = Date.now()) {
+    try {
+        const raw = await AsyncStorage.getItem(QUIZ_LOCK_STORAGE_KEY);
+        if (!raw) {
+            return { answeredCount: 0, lockedUntilMs: 0, isLocked: false, remainingMs: 0, justUnlocked: false };
+        }
+        const parsed = JSON.parse(raw);
+        const answeredCount = Math.max(0, parseInt(parsed?.answeredCount || 0, 10) || 0);
+        const lockedUntilMs = Math.max(0, parseInt(parsed?.lockedUntilMs || 0, 10) || 0);
+
+        if (lockedUntilMs > nowMs) {
+            return {
+                answeredCount: QUIZ_MAX_QUESTIONS_BEFORE_LOCK,
+                lockedUntilMs,
+                isLocked: true,
+                remainingMs: lockedUntilMs - nowMs,
+                justUnlocked: false,
+            };
+        }
+
+        if (lockedUntilMs > 0 && lockedUntilMs <= nowMs) {
+            await AsyncStorage.setItem(
+                QUIZ_LOCK_STORAGE_KEY,
+                JSON.stringify({ answeredCount: 0, lockedUntilMs: 0 })
+            );
+            return { answeredCount: 0, lockedUntilMs: 0, isLocked: false, remainingMs: 0, justUnlocked: true };
+        }
+
+        return {
+            answeredCount: Math.min(QUIZ_MAX_QUESTIONS_BEFORE_LOCK - 1, answeredCount),
+            lockedUntilMs: 0,
+            isLocked: false,
+            remainingMs: 0,
+            justUnlocked: false,
+        };
+    } catch {
+        return { answeredCount: 0, lockedUntilMs: 0, isLocked: false, remainingMs: 0, justUnlocked: false };
+    }
+}
+
+export async function recordQuizQuestionAttempt(nowMs = Date.now()) {
+    const current = await getQuizLockState(nowMs);
+    if (current.isLocked) {
+        return { ...current, justLocked: false };
+    }
+
+    const nextCount = current.answeredCount + 1;
+    if (nextCount >= QUIZ_MAX_QUESTIONS_BEFORE_LOCK) {
+        const lockedUntilMs = nowMs + QUIZ_LOCK_DURATION_MS;
+        const payload = {
+            answeredCount: QUIZ_MAX_QUESTIONS_BEFORE_LOCK,
+            lockedUntilMs,
+        };
+        try {
+            await AsyncStorage.setItem(QUIZ_LOCK_STORAGE_KEY, JSON.stringify(payload));
+        } catch {}
+        return {
+            answeredCount: QUIZ_MAX_QUESTIONS_BEFORE_LOCK,
+            lockedUntilMs,
+            isLocked: true,
+            justLocked: true,
+            remainingMs: QUIZ_LOCK_DURATION_MS,
+        };
+    }
+
+    try {
+        await AsyncStorage.setItem(
+            QUIZ_LOCK_STORAGE_KEY,
+            JSON.stringify({ answeredCount: nextCount, lockedUntilMs: 0 })
+        );
+    } catch {}
+    return {
+        answeredCount: nextCount,
+        lockedUntilMs: 0,
+        isLocked: false,
+        justLocked: false,
+        remainingMs: 0,
+    };
+}
 

@@ -1,9 +1,10 @@
-import { AppState, NativeModules, PermissionsAndroid, Platform } from "react-native";
+import { AppState, DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform } from "react-native";
 import { getDatabase, ref, set, get, remove } from "@react-native-firebase/database";
 import { SUPABASE_URL, SUPABASE_ANON_KEY, ADMIN_OTP } from "@env";
 import { getStoredAdminSession } from "./adminSessionService";
 import { triggerInAppNotification } from "../components/InAppNotificationBanner";
 import { supabase } from "../config/supabase";
+import { FORCE_UPDATE_REFRESH_EVENT, openPlayStore } from "./appUpdateService";
 
 const ADMIN_TOKEN_PATH = "/app_config/pushTokens/admin";
 const USER_TOKENS_BASE_PATH = "/app_config/pushTokens/users";
@@ -281,6 +282,14 @@ export const sendChatPushNotification = async ({
 export const resolvePushNavigationTarget = (data) => {
   if (!data || typeof data !== "object") return null;
   const screen = data.screen;
+  if (data.type === "force_update" || screen === "ForceUpdate") {
+    return {
+      screen: "ForceUpdate",
+      params: {
+        updateUrl: data.updateUrl || data.playStoreUrl || null,
+      },
+    };
+  }
   if (screen === "AdminChat" && data.userId) {
     return {
       screen: "AdminChat",
@@ -312,9 +321,16 @@ export const consumePendingPushNavigation = () => {
 };
 
 const navigateFromPushData = (navigationRef, data) => {
-  if (!navigationRef?.current) return;
   const target = resolvePushNavigationTarget(data);
   if (!target) return;
+  if (target.screen === "ForceUpdate") {
+    try {
+      DeviceEventEmitter.emit(FORCE_UPDATE_REFRESH_EVENT);
+    } catch (_) {}
+    openPlayStore(target.params?.updateUrl).catch(() => {});
+    return;
+  }
+  if (!navigationRef?.current) return;
   if (target.screen === "Wallet") {
     navigationRef.current.navigate("MainTabs", {
       screen: "Wallet",
@@ -364,6 +380,12 @@ export const initPushNotifications = (navigationRef) => {
       const body = remoteMessage?.notification?.body || remoteMessage?.data?.body || "";
       const data = remoteMessage?.data || {};
       const currentRoute = navigationRef?.current?.getCurrentRoute()?.name;
+
+      if (data.type === "force_update" || data.screen === "ForceUpdate") {
+        try {
+          DeviceEventEmitter.emit(FORCE_UPDATE_REFRESH_EVENT);
+        } catch (_) {}
+      }
 
       if (data.screen === "Chat" && currentRoute === "Chat") return;
       if (data.screen === "AdminChat" && currentRoute === "AdminChat") return;

@@ -32,8 +32,13 @@ import {
     selectUnseenQuestions,
     normalizeQuestionKey,
     QUIZ_AD_INTERVAL,
+    QUIZ_MAX_QUESTIONS_BEFORE_LOCK,
     shouldTriggerQuizAd,
+    getQuizLockState,
+    recordQuizQuestionAttempt,
+    formatLockCountdown,
 } from "../services/quizService";
+import { recordUserActivity } from "../services/userActivityService";
 
 const { width } = Dimensions.get("window");
 const QUIZ_QUESTION_COUNT = 20;
@@ -359,6 +364,11 @@ export default function QuizScreen({ navigation, route }) {
     const [showResultModal, setShowResultModal] = useState(false);
     const [bannerLoaded, setBannerLoaded] = useState(false);
     const [noAdRewardNotice, setNoAdRewardNotice] = useState(false);
+    const [answeredQuotaCount, setAnsweredQuotaCount] = useState(0);
+    const [quizLockedUntilMs, setQuizLockedUntilMs] = useState(0);
+    const [lockRemainingMs, setLockRemainingMs] = useState(0);
+    const pendingLockUntilRef = useRef(0);
+    const isQuizLocked = quizLockedUntilMs > Date.now() && lockRemainingMs > 0;
 
     // Admin Controlled Settings State
     const [rewardPoints, setRewardPoints] = useState(2);
@@ -405,8 +415,15 @@ export default function QuizScreen({ navigation, route }) {
     }, [isUsingApi, apiQuestions, fallbackQuestions]);
     const currentQuestion = activeQuestions[currentQuestionIndex] || activeQuestions[0] || currentCategory.questions[0];
 
-    // Load Wallet Balance, Preload Rewarded Ad, and Load OpenTDB Trivia Questions
+    // Load Wallet Balance, Preload Rewarded Ad, Lock State, and Load OpenTDB Trivia Questions
     useEffect(() => {
+        let mounted = true;
+        getQuizLockState().then((lockState) => {
+            if (!mounted) return;
+            setAnsweredQuotaCount(lockState.answeredCount || 0);
+            setQuizLockedUntilMs(lockState.isLocked ? lockState.lockedUntilMs : 0);
+            setLockRemainingMs(lockState.isLocked ? lockState.remainingMs : 0);
+        });
         fetchWalletBalance();
         preloadRewardedAds();
         loadInterstitialAd();
@@ -422,10 +439,36 @@ export default function QuizScreen({ navigation, route }) {
         });
 
         return () => {
+            mounted = false;
             configRef.off();
             if (timerRef.current) clearInterval(timerRef.current);
         };
     }, [selectedCategoryId]);
+
+    // ⏳ Live Countdown Timer for 50-Question 10-Minute Quiz Lock
+    useEffect(() => {
+        if (!quizLockedUntilMs) return;
+        const tick = () => {
+            const rem = Math.max(0, quizLockedUntilMs - Date.now());
+            setLockRemainingMs(rem);
+            if (rem <= 0) {
+                getQuizLockState().then((state) => {
+                    setAnsweredQuotaCount(state.answeredCount || 0);
+                    setQuizLockedUntilMs(0);
+                    setLockRemainingMs(0);
+                    pendingLockUntilRef.current = 0;
+                    recordUserActivity("QUIZ_50_UNLOCKED", "Quiz Unlocked", "10-minute cooldown finished after 50 questions", {
+                        screen: "Quiz",
+                    });
+                    loadOpenTdbAndAdminConfig();
+                });
+            }
+        };
+        tick();
+        const id = setInterval(tick, 1000);
+        return () => clearInterval(id);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [quizLockedUntilMs]);
 
     const buildBalancedFallbackList = (cat, seenSet) => {
         const catPool = Array.isArray(cat?.questions) ? cat.questions : [];
@@ -519,7 +562,7 @@ export default function QuizScreen({ navigation, route }) {
 
     // ⏱️ 35 Seconds Countdown Timer per Question
     useEffect(() => {
-        if (isLoadingApi) return;
+        if (isLoadingApi || isQuizLocked) return;
 
         // Reset timer to 35 seconds
         setTimeLeft(35);
@@ -548,12 +591,50 @@ export default function QuizScreen({ navigation, route }) {
         return () => {
             if (timerRef.current) clearInterval(timerRef.current);
         };
-    }, [currentQuestionIndex, selectedCategoryId, activeQuestions, isLoadingApi]);
+    }, [currentQuestionIndex, selectedCategoryId, activeQuestions, isLoadingApi, isQuizLocked]);
+
+    const syncAttemptFor50Lock = () => {
+        recordQuizQuestionAttempt()
+            .then((lockRes) => {
+                setAnsweredQuotaCount(lockRes.answeredCount || 0);
+                if (lockRes.isLocked && lockRes.lockedUntilMs > Date.now()) {
+                    pendingLockUntilRef.current = lockRes.lockedUntilMs;
+                    if (lockRes.justLocked) {
+                        recordUserActivity(
+                            "QUIZ_50_LOCKED",
+                            "Quiz Locked for 10 Minutes",
+                            `Completed ${QUIZ_MAX_QUESTIONS_BEFORE_LOCK} questions; locked for 10 minutes`,
+                            { screen: "Quiz" }
+                        );
+                    }
+                }
+            })
+            .catch(() => {});
+    };
+
+    const activatePendingLockIfReached = () => {
+        const lockUntil = pendingLockUntilRef.current;
+        if (lockUntil && lockUntil > Date.now()) {
+            setQuizLockedUntilMs(lockUntil);
+            setLockRemainingMs(lockUntil - Date.now());
+            setShowResultModal(false);
+            return true;
+        }
+        return false;
+    };
 
     const handleTimeOut = () => {
+        if (isQuizLocked) return;
         timerAnim.stopAnimation();
         setIsAnswered(true);
         setSelectedOption(-1); // -1 indicates timed out without answer
+        syncAttemptFor50Lock();
+        recordUserActivity(
+            "QUIZ_TIMEOUT",
+            "Quiz Question Timed Out",
+            `${currentCategory?.shortTitle || "Quiz"} Q${currentQuestionIndex + 1} (0 penalty)`,
+            { screen: "Quiz" }
+        );
 
         // 🔥 IMPORTANT: "if user no answer no coins negative"
         // No negative points are applied! Balance remains unchanged.
@@ -685,7 +766,7 @@ export default function QuizScreen({ navigation, route }) {
     };
 
     const handleSelectOption = (index) => {
-        if (isAnswered) return;
+        if (isAnswered || isQuizLocked) return;
 
         // Stop timer immediately on answer
         if (timerRef.current) clearInterval(timerRef.current);
@@ -694,6 +775,7 @@ export default function QuizScreen({ navigation, route }) {
         setSelectedOption(index);
         setIsAnswered(true);
         quizAttemptCountRef.current += 1;
+        syncAttemptFor50Lock();
 
         const isCorrect = index === currentQuestion.correctIndex;
         if (isCorrect) {
@@ -714,6 +796,12 @@ export default function QuizScreen({ navigation, route }) {
                 setCoinFeedback({ text: "No Ads (+0)", color: "#94a3b8" });
                 setTimeout(() => setCoinFeedback(null), 2500);
                 loadInterstitialAd();
+                recordUserActivity(
+                    "QUIZ_ANSWER_CORRECT",
+                    "Quiz Answered Correctly (No Ads)",
+                    `${currentCategory?.shortTitle || "Quiz"} Q${currentQuestionIndex + 1} (+0 coins - No Ads)`,
+                    { screen: "Quiz" }
+                );
             } else {
                 // Correct answer: +rewardPoints (Green)
                 setNoAdRewardNotice(false);
@@ -737,6 +825,10 @@ export default function QuizScreen({ navigation, route }) {
     };
 
     const handleNextQuestion = () => {
+        if (isQuizLocked || activatePendingLockIfReached()) {
+            return;
+        }
+
         // Show 1 rewarded ad after every 2 quiz question attempts
         const attempts = quizAttemptCountRef.current;
         if (shouldTriggerQuizAd(attempts, lastAdAttemptRef.current, QUIZ_AD_INTERVAL)) {
@@ -751,12 +843,26 @@ export default function QuizScreen({ navigation, route }) {
             preloadRewardedAds();
         } else {
             // Quiz completed
+            recordUserActivity(
+                "QUIZ_COMPLETED",
+                "Completed Quiz Round",
+                `${currentCategory?.shortTitle || "Quiz"} • Correct: ${correctCount}, Wrong: ${wrongCount}, Net: ${sessionPoints >= 0 ? `+${sessionPoints}` : sessionPoints}`,
+                { screen: "Quiz" }
+            );
             setShowResultModal(true);
         }
     };
 
     const switchCategory = (catId) => {
+        if (isQuizLocked || activatePendingLockIfReached()) return;
         if (timerRef.current) clearInterval(timerRef.current);
+        const catObj = QUIZ_CATEGORIES.find((c) => c.id === catId);
+        recordUserActivity(
+            "QUIZ_CATEGORY_SELECT",
+            `Selected Quiz: ${catObj?.title || catId}`,
+            `Limit progress: ${answeredQuotaCount}/${QUIZ_MAX_QUESTIONS_BEFORE_LOCK}`,
+            { screen: "Quiz" }
+        );
         setSelectedCategoryId(catId);
         setCurrentQuestionIndex(0);
         setSelectedOption(null);
@@ -771,6 +877,7 @@ export default function QuizScreen({ navigation, route }) {
     };
 
     const restartCurrentQuiz = () => {
+        if (isQuizLocked || activatePendingLockIfReached()) return;
         if (timerRef.current) clearInterval(timerRef.current);
         setShowResultModal(false);
         setCurrentQuestionIndex(0);
@@ -852,26 +959,64 @@ export default function QuizScreen({ navigation, route }) {
                 </ScrollView>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-                {/* PROGRESS & REWARD BAR */}
-                <View style={styles.progressCard}>
-                    <View style={styles.progressRow}>
-                        <Text style={styles.progressText}>
-                            Question <Text style={{ color: "#38bdf8", fontWeight: "700" }}>{currentQuestionIndex + 1}</Text> of {activeQuestions.length}
+            {isQuizLocked ? (
+                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.lockScrollContent}>
+                    <View style={styles.lockCard}>
+                        <View style={styles.lockIconCircle}>
+                            <MaterialCommunityIcons name="lock-clock" size={44} color="#f59e0b" />
+                        </View>
+                        <Text style={styles.lockTitle}>50 Questions Completed!</Text>
+                        <Text style={styles.lockSubtitle}>
+                            Quiz is locked for 10 minutes after {QUIZ_MAX_QUESTIONS_BEFORE_LOCK} questions.
                         </Text>
-                        <View style={styles.rewardBadge}>
-                            <MaterialCommunityIcons name="lightning-bolt" size={15} color="#facc15" />
-                            <Text style={styles.rewardBadgeText}>
-                                +{rewardPoints} Correct • <Text style={{ color: "#ef4444", fontWeight: "700" }}>-{penaltyPoints} Wrong</Text>
+
+                        <View style={styles.lockTimerBox}>
+                            <Text style={styles.lockTimerLabel}>UNLOCKS IN</Text>
+                            <Text style={styles.lockTimerValue}>{formatLockCountdown(lockRemainingMs)}</Text>
+                        </View>
+
+                        <Text style={styles.lockInfoText}>
+                            Once the 10-minute cooldown ends, new questions will unlock automatically.
+                        </Text>
+
+                        <TouchableOpacity
+                            style={styles.lockBackBtn}
+                            onPress={() => fakeBack(navigation)}
+                            activeOpacity={0.85}
+                        >
+                            <MaterialCommunityIcons name="home-outline" size={20} color="#fff" style={{ marginRight: 8 }} />
+                            <Text style={styles.lockBackBtnText}>Back to Home</Text>
+                        </TouchableOpacity>
+                    </View>
+                </ScrollView>
+            ) : (
+                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+                    {/* PROGRESS & REWARD BAR */}
+                    <View style={styles.progressCard}>
+                        <View style={styles.progressRow}>
+                            <Text style={styles.progressText}>
+                                Question <Text style={{ color: "#38bdf8", fontWeight: "700" }}>{currentQuestionIndex + 1}</Text> of {activeQuestions.length}
                             </Text>
+                            <View style={styles.rewardBadge}>
+                                <MaterialCommunityIcons name="lightning-bolt" size={15} color="#facc15" />
+                                <Text style={styles.rewardBadgeText}>
+                                    +{rewardPoints} Correct • <Text style={{ color: "#ef4444", fontWeight: "700" }}>-{penaltyPoints} Wrong</Text>
+                                </Text>
+                            </View>
+                        </View>
+
+                        <View style={styles.quotaLimitRow}>
+                            <Text style={styles.quotaLimitText}>
+                                50-Question Limit: <Text style={{ color: "#facc15", fontWeight: "700" }}>{answeredQuotaCount}/{QUIZ_MAX_QUESTIONS_BEFORE_LOCK}</Text>
+                            </Text>
+                            <Text style={styles.quotaLimitHint}>10m cooldown after 50</Text>
+                        </View>
+
+                        {/* Progress line */}
+                        <View style={styles.progressBarTrack}>
+                            <Animated.View style={[styles.progressBarFill, { width: progressWidth, backgroundColor: currentCategory.color }]} />
                         </View>
                     </View>
-
-                    {/* Progress line */}
-                    <View style={styles.progressBarTrack}>
-                        <Animated.View style={[styles.progressBarFill, { width: progressWidth, backgroundColor: currentCategory.color }]} />
-                    </View>
-                </View>
 
                 {/* QUESTION CARD */}
                 <View style={styles.questionCard}>
@@ -1038,12 +1183,14 @@ export default function QuizScreen({ navigation, route }) {
                         </Text>
 
                         <TouchableOpacity 
-                            style={[styles.nextBtn, { backgroundColor: currentCategory.color }]} 
+                            style={[styles.nextBtn, { backgroundColor: pendingLockUntilRef.current > Date.now() ? "#f59e0b" : currentCategory.color }]} 
                             onPress={handleNextQuestion}
                             activeOpacity={0.8}
                         >
                             <Text style={styles.nextBtnText}>
-                                {currentQuestionIndex >= activeQuestions.length - 1
+                                {pendingLockUntilRef.current > Date.now()
+                                    ? "🔒 50/50 Reached • Start 10m Lock"
+                                    : currentQuestionIndex >= activeQuestions.length - 1
                                     ? "View Results & Win 🏆"
                                     : (shouldTriggerQuizAd(quizAttemptCountRef.current, lastAdAttemptRef.current, QUIZ_AD_INTERVAL)
                                         ? "Next Question (Rewarded Ad) ➔"
@@ -1089,6 +1236,7 @@ export default function QuizScreen({ navigation, route }) {
 
                 <View style={{ height: 25 }} />
             </ScrollView>
+            )}
 
             {/* BOTTOM ADMOB BANNER */}
             <View style={styles.bannerWrapper}>
@@ -1679,6 +1827,105 @@ const styles = StyleSheet.create({
     modalBtnAltText: {
         color: "#94a3b8",
         fontSize: 14,
+    },
+    quotaLimitRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginTop: 6,
+        marginBottom: 4,
+    },
+    quotaLimitText: {
+        color: "#94a3b8",
+        fontSize: 11,
+        fontWeight: "600",
+    },
+    quotaLimitHint: {
+        color: "#64748b",
+        fontSize: 11,
+    },
+    lockScrollContent: {
+        flexGrow: 1,
+        justifyContent: "center",
+        padding: 20,
+    },
+    lockCard: {
+        backgroundColor: "#111827",
+        borderRadius: 22,
+        padding: 24,
+        alignItems: "center",
+        borderWidth: 1.5,
+        borderColor: "rgba(245, 158, 11, 0.45)",
+    },
+    lockIconCircle: {
+        width: 82,
+        height: 82,
+        borderRadius: 41,
+        backgroundColor: "rgba(245, 158, 11, 0.14)",
+        borderWidth: 1.5,
+        borderColor: "rgba(245, 158, 11, 0.45)",
+        alignItems: "center",
+        justifyContent: "center",
+        marginBottom: 16,
+    },
+    lockTitle: {
+        color: "#fff",
+        fontSize: 21,
+        fontWeight: "800",
+        textAlign: "center",
+    },
+    lockSubtitle: {
+        color: "#cbd5e1",
+        fontSize: 13,
+        textAlign: "center",
+        marginTop: 6,
+        lineHeight: 19,
+    },
+    lockTimerBox: {
+        backgroundColor: "#0a0f1f",
+        borderRadius: 16,
+        paddingVertical: 16,
+        paddingHorizontal: 32,
+        alignItems: "center",
+        marginVertical: 20,
+        borderWidth: 1,
+        borderColor: "#334155",
+        width: "100%",
+    },
+    lockTimerLabel: {
+        color: "#94a3b8",
+        fontSize: 11,
+        fontWeight: "700",
+        letterSpacing: 1.4,
+        marginBottom: 4,
+    },
+    lockTimerValue: {
+        color: "#f59e0b",
+        fontSize: 38,
+        fontWeight: "900",
+        fontVariant: ["tabular-nums"],
+    },
+    lockInfoText: {
+        color: "#94a3b8",
+        fontSize: 12,
+        textAlign: "center",
+        lineHeight: 18,
+        marginBottom: 20,
+    },
+    lockBackBtn: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: "#2563eb",
+        paddingVertical: 13,
+        paddingHorizontal: 24,
+        borderRadius: 14,
+        width: "100%",
+    },
+    lockBackBtnText: {
+        color: "#fff",
+        fontSize: 15,
+        fontWeight: "700",
     },
 });
 

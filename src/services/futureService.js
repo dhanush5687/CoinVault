@@ -917,6 +917,17 @@ export const claimInstallAppTaskReward = async (task, nowMs = Date.now()) => {
 
   if (progress.keepDaysRequired > 0 && progress.daysKept < progress.keepDaysRequired) {
     const remainingDays = Math.max(1, progress.keepDaysRequired - progress.daysKept);
+    if (!alreadyCheckedBefore) {
+      try {
+        const { recordUserActivity } = require("./userActivityService");
+        recordUserActivity(
+          "INSTALL_CHECKIN",
+          `Daily Check-In: ${task.appName}`,
+          `Day ${progress.daysKept}/${progress.keepDaysRequired} verified`,
+          { screen: "InstallApps" }
+        );
+      } catch {}
+    }
     return {
       rewarded: false,
       checked: true,

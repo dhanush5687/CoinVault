@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../config/supabase';
 import { isAdminPhone } from '../config/adminConfig';
 import { SUPABASE_ANON_KEY } from '@env';
@@ -6,8 +7,23 @@ import {
   checkDevicePhoneLoginAllowed,
 } from '../security/devicePhoneGuard';
 import { flushScreenTime } from './screenTimeService';
-import { getStoredAdminSession } from './adminSessionService';
+import {
+  closeActivitySession,
+  flushUserActivity,
+  recordUserActivity,
+  setActivityUserId,
+} from './userActivityService';
+import { clearAdminSession, getStoredAdminSession } from './adminSessionService';
 import { unregisterUserPushToken } from './pushNotificationService';
+
+const clearStaleIdentityCaches = async ({ preserveAdminSession = false } = {}) => {
+  try {
+    await AsyncStorage.multiRemove(['USER_PROFILE', 'USER_UID']).catch(() => {});
+    if (!preserveAdminSession) {
+      await clearAdminSession({ clearRemote: false }).catch(() => {});
+    }
+  } catch (_) {}
+};
 
 const normalizePhoneAccount = (rawPhone) => {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -143,11 +159,7 @@ export const signInWithEmail = async (email, password) => {
 
     if (error) throw error;
     if (data?.user) {
-      try {
-        const AsyncStorage = require('@react-native-async-storage/async-storage').default;
-        await AsyncStorage.removeItem('USER_PROFILE');
-        await AsyncStorage.removeItem('USER_UID');
-      } catch (_) {}
+      await clearStaleIdentityCaches();
 
       const nowIso = new Date().toISOString();
       await syncFirebaseUserSession(
@@ -306,11 +318,7 @@ export const signInOrCreatePhoneAccount = async (rawPhone) => {
       throw new Error('Could not create or sign into account.');
     }
 
-    try {
-      const AsyncStorage = require('@react-native-async-storage/async-storage').default;
-      await AsyncStorage.removeItem('USER_PROFILE');
-      await AsyncStorage.removeItem('USER_UID');
-    } catch (_) {}
+    await clearStaleIdentityCaches();
 
     if (!data?.session) {
       const retry = await supabase.auth.signInWithPassword({ email, password });
@@ -464,6 +472,7 @@ export const verifyOtpForEmail = async (email, token) => {
     if (error) throw error;
 
     if (data?.user) {
+      await clearStaleIdentityCaches();
       try {
         await supabase
           .from('profiles')
@@ -616,58 +625,58 @@ export const syncUserActivity = async () => {
         }
       }
 
-      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0)) {
+      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0) || !ipData.isp) {
         // Fallback 1: ipwho.is
         const json = await fetchJsonWithTimeout('https://ipwho.is/', 5000);
         if (json && json.success) {
           ipData = {
             ip: ipData.ip !== "N/A" ? ipData.ip : (json.ip || "N/A"),
-            latitude: Number(json.latitude) || ipData.latitude || 0,
-            longitude: Number(json.longitude) || ipData.longitude || 0,
+            latitude: (ipData.latitude || ipData.longitude) ? ipData.latitude : (Number(json.latitude) || 0),
+            longitude: (ipData.latitude || ipData.longitude) ? ipData.longitude : (Number(json.longitude) || 0),
             city: ipData.city !== "N/A" ? ipData.city : (json.city || "N/A"),
-            region: json.region || ipData.region || "",
-            postal: json.postal || ipData.postal || "",
-            isp: json.connection?.isp || json.connection?.org || ipData.isp || "",
-            country: json.country || ipData.country || "India",
-            countryCode: json.country_code || ipData.countryCode || "IN",
+            region: ipData.region || json.region || "",
+            postal: ipData.postal || json.postal || "",
+            isp: ipData.isp || json.connection?.isp || json.connection?.org || "",
+            country: ipData.country || json.country || "India",
+            countryCode: ipData.countryCode || json.country_code || "IN",
             source: "network-isp",
           };
         }
       }
 
-      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0)) {
+      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0) || !ipData.isp) {
         // Fallback 2: freeipapi.com
         const json2 = await fetchJsonWithTimeout('https://freeipapi.com/api/json', 5000);
         if (json2) {
           ipData = {
             ip: ipData.ip !== "N/A" ? ipData.ip : (json2.ipAddress || "N/A"),
-            latitude: Number(json2.latitude) || ipData.latitude || 0,
-            longitude: Number(json2.longitude) || ipData.longitude || 0,
+            latitude: (ipData.latitude || ipData.longitude) ? ipData.latitude : (Number(json2.latitude) || 0),
+            longitude: (ipData.latitude || ipData.longitude) ? ipData.longitude : (Number(json2.longitude) || 0),
             city: ipData.city !== "N/A" ? ipData.city : (json2.cityName || "N/A"),
-            region: json2.regionName || ipData.region || "",
-            postal: json2.zipCode || ipData.postal || "",
-            isp: ipData.isp || "",
-            country: json2.countryName || ipData.country || "India",
-            countryCode: json2.countryCode || ipData.countryCode || "IN",
+            region: ipData.region || json2.regionName || "",
+            postal: ipData.postal || json2.zipCode || "",
+            isp: ipData.isp || json2.isp || json2.asnOrganization || "",
+            country: ipData.country || json2.countryName || "India",
+            countryCode: ipData.countryCode || json2.countryCode || "IN",
             source: "network-isp",
           };
         }
       }
 
-      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0)) {
+      if (ipData.ip === "N/A" || (ipData.latitude === 0 && ipData.longitude === 0) || !ipData.isp) {
         // Fallback 3: geojs.io
         const json3 = await fetchJsonWithTimeout('https://get.geojs.io/v1/ip/geo.json', 5000);
         if (json3) {
           ipData = {
             ip: ipData.ip !== "N/A" ? ipData.ip : (json3.ip || "N/A"),
-            latitude: Number(json3.latitude) || ipData.latitude || 0,
-            longitude: Number(json3.longitude) || ipData.longitude || 0,
+            latitude: (ipData.latitude || ipData.longitude) ? ipData.latitude : (Number(json3.latitude) || 0),
+            longitude: (ipData.latitude || ipData.longitude) ? ipData.longitude : (Number(json3.longitude) || 0),
             city: ipData.city !== "N/A" ? ipData.city : (json3.city || "N/A"),
-            region: json3.region || ipData.region || "",
+            region: ipData.region || json3.region || "",
             postal: ipData.postal || "",
-            isp: json3.organization || json3.organization_name || ipData.isp || "",
-            country: json3.country || ipData.country || "India",
-            countryCode: json3.country_code || ipData.countryCode || "IN",
+            isp: ipData.isp || json3.organization || json3.organization_name || "",
+            country: ipData.country || json3.country || "India",
+            countryCode: ipData.countryCode || json3.country_code || "IN",
             source: "network-isp",
           };
         }
@@ -676,7 +685,20 @@ export const syncUserActivity = async () => {
       console.log("IP Fetch note:", e?.message || e);
     }
 
+    const formatIspName = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      const asnMatch = s.match(/^(AS\d+)\s+(.+)$/i);
+      if (asnMatch) {
+        return `${asnMatch[2].trim()} (${asnMatch[1].toUpperCase()})`;
+      }
+      return s;
+    };
+
     let networkType = "unknown";
+    let nativeNetworkOperator = "";
+    let nativeSimOperator = "";
+    let mccMnc = "";
     try {
       const { NativeModules, Platform } = require("react-native");
       if (Platform.OS === "android") {
@@ -684,14 +706,20 @@ export const syncUserActivity = async () => {
         if (netMod && typeof netMod.getNetworkTransportInfo === "function") {
           const tInfo = await netMod.getNetworkTransportInfo().catch(() => null);
           if (tInfo?.transport) networkType = tInfo.transport;
+          if (tInfo?.networkOperator) nativeNetworkOperator = String(tInfo.networkOperator).trim();
+          if (tInfo?.simOperator) nativeSimOperator = String(tInfo.simOperator).trim();
+          if (tInfo?.mccMnc) mccMnc = String(tInfo.mccMnc).trim();
         }
       }
     } catch (_) {}
 
     const AsyncStorage = require("@react-native-async-storage/async-storage").default;
     const DeviceInfo = require("react-native-device-info").default;
-    const carrier = await DeviceInfo.getCarrier().catch(() => "");
-    const isIndianCarrier = /jio|airtel|vi|vodafone|idea|bsnl|mtnl/i.test(carrier || "");
+    const deviceCarrier = await DeviceInfo.getCarrier().catch(() => "");
+    const carrier = (nativeNetworkOperator || nativeSimOperator || deviceCarrier || "").trim();
+    const cleanIsp = formatIspName(ipData.isp) || carrier || "";
+    const towerOperator = (nativeNetworkOperator || nativeSimOperator || deviceCarrier || "").trim();
+    const isIndianCarrier = /jio|airtel|vi|vodafone|idea|bsnl|mtnl/i.test(carrier || cleanIsp);
     const detectedCountry = isIndianCarrier ? "India" : (ipData.country || "India");
 
     await AsyncStorage.setItem("DETECTED_COUNTRY", detectedCountry).catch(() => {});
@@ -701,7 +729,9 @@ export const syncUserActivity = async () => {
       city: ipData.city || "N/A",
       region: ipData.region || "",
       postal: ipData.postal || "",
-      isp: ipData.isp || "",
+      isp: cleanIsp,
+      towerOperator,
+      mccMnc,
       networkType,
       latitude: ipData.latitude || 0,
       longitude: ipData.longitude || 0,
@@ -751,6 +781,14 @@ export const syncUserActivity = async () => {
     };
 
     await update(ref(db, `/users/${user.id}`), userPayload);
+    setActivityUserId(user.id);
+    recordUserActivity(
+      "LOGIN",
+      "Session Synced / Active",
+      `${deviceInfo.networkType || "network"} • ${deviceInfo.isp || deviceInfo.carrier || "ISP N/A"} • ${deviceInfo.city || "N/A"}`,
+      { screen: "App" }
+    ).catch(() => {});
+    flushUserActivity().catch(() => {});
 
     // 3. Update Supabase Profile
     await supabase.from('profiles').update({
@@ -769,6 +807,7 @@ export const syncUserActivity = async () => {
 export const signOut = async () => {
   try {
     await flushScreenTime({ resetSession: true });
+    await closeActivitySession({ reason: "logout" }).catch(() => {});
     const { data: { user } } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
     if (user?.id) {
       await unregisterUserPushToken(user.id).catch(() => {});
@@ -783,6 +822,14 @@ export const signOut = async () => {
         { incrementLogout: true }
       );
     }
+
+    await clearStaleIdentityCaches();
+    try {
+      const fbAuth = require('@react-native-firebase/auth').default;
+      if (fbAuth().currentUser) {
+        await fbAuth().signOut().catch(() => {});
+      }
+    } catch (_) {}
 
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
@@ -879,6 +926,24 @@ export const atomicRewardCoins = async (amount, reason) => {
       throw new Error(rpcErr?.message || 'Server reward verification failed.');
     }
 
+    const rLower = cleanReason.toLowerCase();
+    const rewardType = rLower.includes('watched') || rLower.includes('ad reward')
+      ? 'WATCH_AD_COMPLETE'
+      : rLower.includes('daily') || rLower.includes('spin')
+      ? 'DAILY_SPIN_CLAIM'
+      : rLower.includes('quiz')
+      ? 'QUIZ_ANSWER_CORRECT'
+      : rLower.includes('game') || rLower.includes('completed ')
+      ? 'GAME_COMPLETE'
+      : rLower.includes('install')
+      ? 'INSTALL_REWARD_CLAIMED'
+      : 'COIN_REWARD';
+    recordUserActivity(
+      rewardType,
+      cleanReason,
+      `+${safeAmount} Coins credited (Balance: ${rpcData.new_balance})`
+    ).catch(() => {});
+
     return { success: true, newBalance: rpcData.new_balance, txLogged: true };
   } catch (e) {
     console.log("atomicRewardCoins error:", e?.message || e);
@@ -896,6 +961,11 @@ export const atomicQuizPenalty = async (amount, reason) => {
     });
 
     if (!rpcErr && rpcData?.success) {
+      recordUserActivity(
+        'QUIZ_ANSWER_WRONG',
+        'Quiz Wrong Answer Penalty',
+        `${cleanReason} (-${safePenalty} Coins • Balance: ${rpcData.new_balance})`
+      ).catch(() => {});
       return { success: true, newBalance: rpcData.new_balance, txLogged: true };
     }
 
@@ -920,6 +990,12 @@ export const atomicQuizPenalty = async (amount, reason) => {
     if (edgeErr || !edgeData?.success) {
       throw new Error(edgeErr?.message || edgeData?.error || rpcErr?.message || 'Server penalty deduction failed.');
     }
+
+    recordUserActivity(
+      'QUIZ_ANSWER_WRONG',
+      'Quiz Wrong Answer Penalty',
+      `${cleanReason} (-${safePenalty} Coins • Balance: ${edgeData.new_balance})`
+    ).catch(() => {});
 
     return { success: true, newBalance: edgeData.new_balance, txLogged: true };
   } catch (e) {
@@ -950,6 +1026,13 @@ export const atomicProcessWithdrawal = async (amount, description, metadata) => 
     if (rpcErr || !rpcData?.success) {
       throw new Error(rpcErr?.message || 'Withdrawal verification failed.');
     }
+
+    recordUserActivity(
+      'WALLET_WITHDRAW_REQUEST',
+      'Withdrawal Requested',
+      `Requested ${parsedAmount} coins • ${String(description || 'Withdrawal').slice(0, 120)} (Balance: ${rpcData.new_balance})`,
+      { screen: 'Wallet' }
+    ).catch(() => {});
 
     return {
       success: true,

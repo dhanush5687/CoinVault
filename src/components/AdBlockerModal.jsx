@@ -19,6 +19,7 @@ import {
 import { preloadRewardedAds } from "../ads/RewardedAdManager";
 import { loadInterstitialAd } from "../ads/InterstitialAdManager";
 import { loadAppOpenAd } from "../ads/AppOpenManager";
+import { recordUserActivity } from "../services/userActivityService";
 
 export const PLAY_AND_EARN_ROUTES = new Set([
   "PlayGames",
@@ -39,11 +40,27 @@ export default function AdBlockerModal({ currentRoute, onExitPlay } = {}) {
   const [checking, setChecking] = useState(false);
   const [retryFeedback, setRetryFeedback] = useState("");
   const wasBlockedRef = useRef(false);
+  const currentRouteRef = useRef(currentRoute || "App");
+  currentRouteRef.current = currentRoute || "App";
 
   const applyStatus = useCallback((next) => {
     if (!next) return;
     const isNowBlocked = Boolean(next.blocked);
+    if (!wasBlockedRef.current && isNowBlocked) {
+      recordUserActivity(
+        "AD_BLOCKER_DETECTED",
+        "Ad Blocker / VPN / DNS Detected",
+        next.reason || "Blocked ads/network",
+        { screen: currentRouteRef.current }
+      );
+    }
     if (wasBlockedRef.current && !isNowBlocked) {
+      recordUserActivity(
+        "AD_BLOCKER_CLEARED",
+        "Ad Blocker / VPN Cleared",
+        "Ads and normal network restored",
+        { screen: currentRouteRef.current }
+      );
       setRetryFeedback("");
       loadInterstitialAd();
       preloadRewardedAds();

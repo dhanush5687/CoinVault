@@ -51,6 +51,15 @@ import {
     saveFutureConfig,
 } from "../services/futureService";
 import {
+    classifyAdminTxSource,
+    formatActivityDisplay,
+    formatReadableDateTime,
+    getStatusColor,
+    getUserNameColor,
+    parseTimestampMs,
+    summarizeCoinSources,
+} from "../utils/adminUserHelpers";
+import {
     getInstalledVersionInfo,
     getAppVersionConfig,
     saveAppVersionConfig,
@@ -58,123 +67,6 @@ import {
     openPlayStore,
     compareVersions,
 } from "../services/appUpdateService";
-
-const classifyAdminTxSource = (t) => {
-    const type = String(t?.transaction_type || "").toLowerCase();
-    const desc = String(t?.description || "").toLowerCase();
-    const amt = parseInt(t?.amount, 10) || 0;
-
-    if (type.includes("refund") || desc.includes("refund")) {
-        return { key: "refund", icon: "↩️", label: "Withdrawal Refund", color: "#38bdf8" };
-    }
-    if (type.includes("withdraw")) {
-        return { key: "withdraw", icon: "💸", label: "Withdrawal", color: "#f87171" };
-    }
-    if (type.includes("quiz") || desc.includes("quiz")) {
-        if (amt < 0 || type.includes("penalty") || desc.includes("wrong") || desc.includes("penalty")) {
-            return { key: "quiz_penalty", icon: "⚠️", label: "Quiz Penalty (-)", color: "#ef4444" };
-        }
-        return { key: "quiz_reward", icon: "🧠", label: "Quiz Reward (+)", color: "#22c55e" };
-    }
-    if (type.includes("admin") || type.includes("manual") || desc.includes("admin") || desc.includes("edit")) {
-        return { key: "admin", icon: "👑", label: "Admin Added", color: "#facc15" };
-    }
-    if (type.includes("game") || desc.includes("game complete") || desc.includes("completed ")) {
-        return { key: "game", icon: "🎮", label: "Play Games Reward", color: "#ec4899" };
-    }
-    if (type.includes("install") || desc.includes("app install task")) {
-        return { key: "install_app", icon: "📲", label: "Install App Task", color: "#22c55e" };
-    }
-    if (type.includes("daily") || desc.includes("daily") || desc.includes("spin") || desc.includes("bonus")) {
-        return { key: "daily", icon: "🎁", label: "Daily Spin Bonus", color: "#f59e0b" };
-    }
-    if (type.includes("ad reward") || type.includes("rewarded ad") || desc.includes("watched") || desc.includes("rewarded ad") || desc.includes("ad reward")) {
-        return { key: "watch", icon: "📺", label: "Watch & Earn Ad", color: "#38bdf8" };
-    }
-    return { key: "other", icon: "🪙", label: t?.transaction_type || "Other Credit", color: "#94a3b8" };
-};
-
-const summarizeCoinSources = (txList, fbAdminCoins, currentBalance, totalWithdrawnCoins) => {
-    let watchCoins = 0;
-    let watchCount = 0;
-    let dailyBonusCoins = 0;
-    let dailyBonusCount = 0;
-    let quizRewardCoins = 0;
-    let quizRewardCount = 0;
-    let quizPenaltyCoins = 0;
-    let quizPenaltyCount = 0;
-    let loggedAdminCoins = 0;
-    let loggedAdminCount = 0;
-    let gameCoins = 0;
-    let gameCount = 0;
-    let refundCoins = 0;
-    let otherCoins = 0;
-
-    (txList || []).forEach((t) => {
-        const amt = parseInt(t.amount, 10) || 0;
-        const src = classifyAdminTxSource(t);
-        if (src.key === "watch") {
-            watchCoins += amt;
-            watchCount += 1;
-        } else if (src.key === "daily") {
-            dailyBonusCoins += amt;
-            dailyBonusCount += 1;
-        } else if (src.key === "game") {
-            gameCoins += amt;
-            gameCount += 1;
-        } else if (src.key === "quiz_reward") {
-            quizRewardCoins += Math.max(0, amt);
-            quizRewardCount += 1;
-        } else if (src.key === "quiz_penalty") {
-            quizPenaltyCoins += Math.abs(amt);
-            quizPenaltyCount += 1;
-        } else if (src.key === "admin") {
-            loggedAdminCoins += amt;
-            loggedAdminCount += 1;
-        } else if (src.key === "refund") {
-            refundCoins += amt;
-        } else if (amt > 0) {
-            otherCoins += amt;
-        }
-    });
-
-    const quizCoins = quizRewardCoins - quizPenaltyCoins;
-    const quizCount = quizRewardCount + quizPenaltyCount;
-    const adminCoins = Math.max(loggedAdminCoins, parseInt(fbAdminCoins || 0, 10) || 0);
-    const adminCount = Math.max(loggedAdminCount, adminCoins > 0 ? 1 : 0);
-    const loggedTasksTotal = watchCoins + dailyBonusCoins + gameCoins + quizCoins + adminCoins + otherCoins;
-    const totalEarnedCoins = Math.max(loggedTasksTotal, (parseFloat(currentBalance) || 0) + (parseFloat(totalWithdrawnCoins) || 0));
-
-    if (totalEarnedCoins > loggedTasksTotal) {
-        const diff = totalEarnedCoins - loggedTasksTotal;
-        if (watchCoins === 0 && diff > 0) {
-            watchCoins = diff;
-            watchCount = Math.floor(diff / 10);
-        } else {
-            otherCoins += diff;
-        }
-    }
-
-    return {
-        watchCoins,
-        watchCount,
-        dailyBonusCoins,
-        dailyBonusCount,
-        gameCoins,
-        gameCount,
-        quizCoins,
-        quizCount,
-        quizRewardCoins,
-        quizRewardCount,
-        quizPenaltyCoins,
-        quizPenaltyCount,
-        adminCoins,
-        adminCount,
-        refundCoins,
-        otherCoins,
-        totalEarnedCoins,
-    };
-};
 
 const isVisibleAdminUserRecord = (val, usersMap, nowMs = Date.now()) => {
     if (!val || typeof val !== "object" || val.deleted === true) return false;
@@ -263,16 +155,17 @@ export default function AdminPanelScreen({ navigation }) {
 
     // App Version & Force Update States (Admin)
     const [installedAppInfo] = useState(getInstalledVersionInfo());
-    const [latestVersionInput, setLatestVersionInput] = useState("1.8");
-    const [latestVersionCodeInput, setLatestVersionCodeInput] = useState("3");
-    const [minRequiredVersionInput, setMinRequiredVersionInput] = useState("1.7");
-    const [minRequiredVersionCodeInput, setMinRequiredVersionCodeInput] = useState("3");
+    const [latestVersionInput, setLatestVersionInput] = useState(installedAppInfo.version || "2.5");
+    const [latestVersionCodeInput, setLatestVersionCodeInput] = useState(String(installedAppInfo.buildNumber || 10));
+    const [minRequiredVersionInput, setMinRequiredVersionInput] = useState(installedAppInfo.version || "2.5");
+    const [minRequiredVersionCodeInput, setMinRequiredVersionCodeInput] = useState(String(installedAppInfo.buildNumber || 10));
     const [forceUpdateInput, setForceUpdateInput] = useState(false);
     const [updateTitleInput, setUpdateTitleInput] = useState("Update Available 🚀");
     const [updateMessageInput, setUpdateMessageInput] = useState("A new version of CoinVault is available on Google Play Store. Please update the app to continue.");
     const [releaseNotesInput, setReleaseNotesInput] = useState("• Real ads playback & continuous ad marathon\n• Performance enhancements & bug fixes\n• Security & wallet improvements");
     const [playStoreUrlInput, setPlayStoreUrlInput] = useState(`market://details?id=${installedAppInfo.bundleId}`);
     const [versionSaving, setVersionSaving] = useState(false);
+    const [pushUpdateSending, setPushUpdateSending] = useState(false);
     const [checkingPlayStore, setCheckingPlayStore] = useState(false);
     const [playStoreLiveVer, setPlayStoreLiveVer] = useState(null);
 
@@ -382,6 +275,26 @@ export default function AdminPanelScreen({ navigation }) {
         fetchData();
     }, [activeTab]);
 
+    const leftScreenRef = React.useRef(false);
+    useEffect(() => {
+        const unsubBlur = navigation.addListener("blur", () => {
+            leftScreenRef.current = true;
+        });
+        const unsubFocus = navigation.addListener("focus", () => {
+            if (leftScreenRef.current) {
+                leftScreenRef.current = false;
+                if (activeTab === "Users" || activeTab === "Duplicates" || activeTab === "Fraud") {
+                    fetchData();
+                }
+            }
+        });
+        return () => {
+            unsubBlur();
+            unsubFocus();
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [navigation, activeTab]);
+
     // 🛡️ Hardware Back Button Handler for Admin
     useEffect(() => {
         const onBackPress = () => {
@@ -426,6 +339,10 @@ export default function AdminPanelScreen({ navigation }) {
         const subscription = BackHandler.addEventListener("hardwareBackPress", onBackPress);
         return () => subscription.remove();
     }, [modalVisible, selectedUserForFraud, activeTab]);
+
+    const handleViewUser = (userItem) => {
+        navigation.navigate("AdminUserDetail", { user: userItem });
+    };
 
     const handleChatWithUser = (userItem) => {
         const targetUserName = userItem.full_name || userItem.name || userItem.mobile || userItem.email || "User";
@@ -906,13 +823,55 @@ export default function AdminPanelScreen({ navigation }) {
                     setData([]);
                 }
             } else if (activeTab === "Chats") {
-                const snapshot = await database().ref("/chats").once("value");
+                const [snapshot, usersSnap] = await Promise.all([
+                    database().ref("/chats").once("value"),
+                    database().ref("/users").once("value").catch(() => null),
+                ]);
+                const usersMap = usersSnap && usersSnap.exists() ? usersSnap.val() || {} : {};
                 if (snapshot.exists()) {
-                    const chatsObj = snapshot.val();
-                    const chatList = Object.keys(chatsObj).map(userId => ({
-                        id: userId,
-                        ...chatsObj[userId].metadata
-                    })).sort((a, b) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
+                    const chatsObj = snapshot.val() || {};
+                    const chatList = Object.keys(chatsObj)
+                        .map((chatUserId) => {
+                            const chatNode = chatsObj[chatUserId] || {};
+                            const meta = chatNode.metadata || {};
+                            const messagesObj = chatNode.messages || {};
+                            const messageList = Object.values(messagesObj)
+                                .filter((m) => m && typeof m === "object")
+                                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+                            const latestMsg = messageList[0] || null;
+                            const resolvedLastMsg =
+                                meta.lastMessage ||
+                                latestMsg?.text ||
+                                (latestMsg?.imageUrl ? "📷 Image" : latestMsg?.audioUrl ? "🎤 Voice Message" : "");
+                            const resolvedLastTs = meta.lastTimestamp || latestMsg?.timestamp || 0;
+
+                            if (!resolvedLastMsg && messageList.length === 0) {
+                                return null;
+                            }
+
+                            const fbUser = usersMap[chatUserId] || {};
+                            const resolvedName =
+                                fbUser.full_name ||
+                                fbUser.name ||
+                                fbUser.display_name ||
+                                fbUser.mobile ||
+                                meta.userName ||
+                                "Unknown User";
+                            const resolvedContact = fbUser.mobile || fbUser.email || "";
+
+                            return {
+                                id: chatUserId,
+                                ...meta,
+                                userName: resolvedName,
+                                userContact: resolvedContact,
+                                lastMessage: resolvedLastMsg,
+                                lastTimestamp: resolvedLastTs,
+                                messageCount: messageList.length,
+                            };
+                        })
+                        .filter(Boolean)
+                        .sort((a, b) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
                     setData(chatList);
                 } else {
                     setData([]);
@@ -1470,56 +1429,6 @@ export default function AdminPanelScreen({ navigation }) {
         ]);
     };
 
-    const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-    const parseTimestampMs = (val) => {
-        if (!val) return 0;
-        if (typeof val === "number") return isNaN(val) ? 0 : val;
-        if (typeof val === "string" && /^\d+$/.test(val.trim())) {
-            const parsedNum = parseInt(val.trim(), 10);
-            return isNaN(parsedNum) ? 0 : parsedNum;
-        }
-        const ms = new Date(val).getTime();
-        return isNaN(ms) ? 0 : ms;
-    };
-
-    const formatReadableDateTime = (val) => {
-        const ms = parseTimestampMs(val);
-        if (!ms) return "N/A";
-        const d = new Date(ms);
-        const day = d.getDate();
-        const month = MONTHS[d.getMonth()];
-        const year = d.getFullYear();
-        let hours = d.getHours();
-        const mins = String(d.getMinutes()).padStart(2, "0");
-        const ampm = hours >= 12 ? "PM" : "AM";
-        hours = hours % 12;
-        if (hours === 0) hours = 12;
-        return `${day} ${month} ${year}, ${hours}:${mins} ${ampm}`;
-    };
-
-    const formatRelativeTime = (val) => {
-        const ms = parseTimestampMs(val);
-        if (!ms) return "";
-        const diff = Date.now() - ms;
-        if (diff < 0) return "Just now";
-        const mins = Math.floor(diff / 60000);
-        if (mins < 1) return "Just now";
-        if (mins < 60) return `${mins} min${mins === 1 ? "" : "s"} ago`;
-        const hrs = Math.floor(mins / 60);
-        if (hrs < 24) return `${hrs} hr${hrs === 1 ? "" : "s"} ago`;
-        const days = Math.floor(hrs / 24);
-        if (days < 30) return `${days} day${days === 1 ? "" : "s"} ago`;
-        return "";
-    };
-
-    const formatActivityDisplay = (val) => {
-        const formatted = formatReadableDateTime(val);
-        if (formatted === "N/A") return "N/A";
-        const rel = formatRelativeTime(val);
-        return rel ? `${formatted} (${rel})` : formatted;
-    };
-
     const classifyUserActivity = (lastActivityMs, isLoggedIn) => {
         if (!lastActivityMs) {
             return { tier: 3, label: "Inactive", color: "#ef4444" };
@@ -1536,21 +1445,6 @@ export default function AdminPanelScreen({ navigation }) {
             return { tier: 2, label: "Inactive", color: "#ef4444" };
         }
         return { tier: 3, label: "Inactive", color: "#ef4444" };
-    };
-
-    const getUserNameColor = (item) => {
-        if (item?.isDuplicate) return "#f97316"; // Orange = Duplicated user
-        if ((item?.activityTier ?? 3) <= 1) return "#f472b6"; // Pink = Active user
-        return "#ef4444"; // Red = Inactive user
-    };
-
-    const getStatusColor = (lastActive) => {
-        const ms = parseTimestampMs(lastActive);
-        if (!ms) return "#ef4444"; // Red (Inactive)
-        const diff = Date.now() - ms;
-
-        if (diff < 24 * 60 * 60 * 1000) return "#f472b6"; // Pink (<24h Active)
-        return "#ef4444"; // Red (>24h Inactive)
     };
 
     const toggleMessageStatus = async (item) => {
@@ -1654,23 +1548,38 @@ export default function AdminPanelScreen({ navigation }) {
         }
     };
 
-    const handleSaveVersionConfig = async () => {
-        setVersionSaving(true);
-        const res = await saveAppVersionConfig({
-            latestVersion: latestVersionInput.trim(),
-            latestVersionCode: parseInt(latestVersionCodeInput, 10) || installedAppInfo.buildNumber,
-            minRequiredVersion: minRequiredVersionInput.trim(),
-            minRequiredVersionCode: parseInt(minRequiredVersionCodeInput, 10) || installedAppInfo.buildNumber,
-            forceUpdate: forceUpdateInput,
-            title: updateTitleInput.trim(),
-            message: updateMessageInput.trim(),
-            releaseNotes: releaseNotesInput.trim(),
-            updateUrl: playStoreUrlInput.trim(),
-            playStoreUrl: `https://play.google.com/store/apps/details?id=${installedAppInfo.bundleId}`,
-        });
+    const handleSaveVersionConfig = async (sendPush = false) => {
+        if (sendPush) {
+            setPushUpdateSending(true);
+        } else {
+            setVersionSaving(true);
+        }
+        const res = await saveAppVersionConfig(
+            {
+                latestVersion: latestVersionInput.trim(),
+                latestVersionCode: parseInt(latestVersionCodeInput, 10) || installedAppInfo.buildNumber,
+                minRequiredVersion: minRequiredVersionInput.trim(),
+                minRequiredVersionCode: parseInt(minRequiredVersionCodeInput, 10) || installedAppInfo.buildNumber,
+                forceUpdate: forceUpdateInput,
+                title: updateTitleInput.trim(),
+                message: updateMessageInput.trim(),
+                releaseNotes: releaseNotesInput.trim(),
+                updateUrl: playStoreUrlInput.trim(),
+                playStoreUrl: `https://play.google.com/store/apps/details?id=${installedAppInfo.bundleId}`,
+            },
+            { sendPush }
+        );
         setVersionSaving(false);
+        setPushUpdateSending(false);
         if (res.success) {
-            Alert.alert("Success 🎉", "App version & update rules published! All user devices will receive these rules in real time.");
+            if (sendPush) {
+                Alert.alert(
+                    "Update Push Sent! 🚀",
+                    `Version rules published AND push notification sent to ${res.pushedCount || 0} of ${res.totalTokens || 0} user device(s).`
+                );
+            } else {
+                Alert.alert("Success 🎉", "App version & update rules published! All user devices will receive these rules in real time.");
+            }
         } else {
             Alert.alert("Error", "Failed to save version rules: " + res.error);
         }
@@ -1843,7 +1752,7 @@ export default function AdminPanelScreen({ navigation }) {
                 <TouchableOpacity
                     style={styles.userInfoMinimal}
                     activeOpacity={0.7}
-                    onPress={() => (activeTab === "Duplicates" ? toggleDuplicateSelection(item.id) : handleChatWithUser(item))}
+                    onPress={() => (activeTab === "Duplicates" ? toggleDuplicateSelection(item.id) : handleViewUser(item))}
                 >
                     <View style={styles.avatarContainer}>
                         {item.image ? (
@@ -1915,344 +1824,25 @@ export default function AdminPanelScreen({ navigation }) {
             </View>
 
             <View style={styles.divider} />
-            <Text style={styles.sectionLabel}>Device Info:</Text>
-            {item.deviceInfo ? (
-                <View style={styles.deviceBox}>
-                    <Text style={styles.deviceText}>IP: {item.deviceInfo.ipAddress || item.deviceInfo.ip || "N/A"}</Text>
-                    <Text style={styles.deviceText}>
-                        Location: {item.deviceInfo.city || "N/A"}
-                        {item.deviceInfo.region ? `, ${item.deviceInfo.region}` : ""}
-                        {item.deviceInfo.country ? `, ${item.deviceInfo.country}` : ""}
-                        {item.deviceInfo.postal ? ` (${item.deviceInfo.postal})` : ""}
-                        {item.deviceInfo.networkType === "cellular"
-                            ? " • Mobile Tower"
-                            : item.deviceInfo.networkType === "wifi"
-                            ? " • Wi-Fi"
-                            : " • Network"}
-                    </Text>
-                    {item.deviceInfo.isp ? (
-                        <Text style={styles.deviceText} numberOfLines={1}>
-                            ISP / Tower: {item.deviceInfo.isp}
-                        </Text>
-                    ) : null}
-                    {(() => {
-                        const rawLat = item.deviceInfo.latitude ?? item.latitude;
-                        const rawLng = item.deviceInfo.longitude ?? item.longitude;
-                        const hasCoords = rawLat !== undefined && rawLng !== undefined && (Number(rawLat) !== 0 || Number(rawLng) !== 0);
-                        const coordString = hasCoords ? `${rawLat}, ${rawLng}` : "N/A";
-                        return (
-                            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginVertical: 2 }}>
-                                <Text style={[styles.deviceText, { flex: 1, marginRight: 8 }]}>
-                                    Lat / Lng: {coordString}
-                                </Text>
-                                {hasCoords ? (
-                                    <View style={{ flexDirection: "row", gap: 8 }}>
-                                        <TouchableOpacity onPress={() => copyToClipboard(coordString, "Coordinates")}>
-                                            <Text style={styles.copyLabel}>Copy</Text>
-                                        </TouchableOpacity>
-                                        <TouchableOpacity
-                                            onPress={() =>
-                                                Linking.openURL(
-                                                    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                                                        `${rawLat},${rawLng}`
-                                                    )}`
-                                                ).catch(() => {})
-                                            }
-                                        >
-                                            <Text style={[styles.copyLabel, { color: "#4ade80" }]}>Map</Text>
-                                        </TouchableOpacity>
-                                    </View>
-                                ) : null}
-                            </View>
-                        );
-                    })()}
-                    <Text style={styles.deviceText}>Model: {item.deviceInfo.model || item.deviceInfo.deviceName || "N/A"}</Text>
-                    <Text style={styles.deviceText}>Brand: {item.deviceInfo.brand || "N/A"}</Text>
-                    <Text style={styles.deviceText}>OS: {item.deviceInfo.systemVersion || item.deviceInfo.osVersion || "N/A"}</Text>
-                    <Text style={styles.deviceText}>Carrier: {item.deviceInfo.carrier || "N/A"}</Text>
-                </View>
-            ) : (
-                <View style={styles.deviceBox}>
-                    <Text style={styles.deviceText}>No detailed info (Update Required)</Text>
-                </View>
-            )}
 
-            {/* 📊 Activity, Account Created & Login/Logout Info */}
-            <View style={styles.sessionInfoBox}>
-                <View style={styles.sessionHeaderRow}>
-                    <View style={[styles.activityBadge, { borderColor: item.activityColor || getStatusColor(item.lastActive || item.lastLogin) }]}>
-                        <View style={[styles.activityBadgeDot, { backgroundColor: item.activityColor || getStatusColor(item.lastActive || item.lastLogin) }]} />
-                        <Text style={[styles.activityBadgeText, { color: item.activityColor || getStatusColor(item.lastActive || item.lastLogin) }]}>
-                            {item.activityLabel || "Inactive"}
-                        </Text>
-                    </View>
-                    <View style={[styles.authStateBadge, item.isLoggedIn ? styles.authStateIn : styles.authStateOut]}>
-                        <Text style={[styles.authStateText, { color: item.isLoggedIn ? "#22c55e" : "#f87171" }]}>
-                            {item.isLoggedIn ? "Logged In" : "Logged Out"}
-                        </Text>
-                    </View>
-                </View>
-
-                <Text style={styles.sessionInfoText}>
-                    🕒 Last Active: <Text style={styles.sessionInfoValue}>{formatActivityDisplay(item.lastActive || item.lastLogin)}</Text>
-                </Text>
-                <Text style={styles.sessionInfoText}>
-                    📅 Account Created: <Text style={styles.sessionInfoValue}>{formatReadableDateTime(item.createdAt)}</Text>
-                </Text>
-                <Text style={styles.sessionInfoText}>
-                    🔑 Last Login: <Text style={styles.sessionInfoValue}>{formatActivityDisplay(item.lastLogin || item.lastActive)}</Text>
-                </Text>
-                <Text style={styles.sessionInfoText}>
-                    🚪 Last Logout: <Text style={styles.sessionInfoValue}>
-                        {item.lastLogout
-                            ? formatActivityDisplay(item.lastLogout)
-                            : (item.isLoggedIn ? "Active Session" : "N/A")}
-                    </Text>
-                </Text>
-                <View style={styles.sessionCountsRow}>
-                    <View style={styles.sessionCountPill}>
-                        <Text style={styles.sessionCountLabel}>🔑 Login Count:</Text>
-                        <Text style={[styles.sessionCountValue, { color: "#38bdf8" }]}>{item.loginCount || 0}</Text>
-                    </View>
-                    <View style={styles.sessionCountPill}>
-                        <Text style={styles.sessionCountLabel}>🚪 Logout Count:</Text>
-                        <Text style={[styles.sessionCountValue, { color: "#f87171" }]}>{item.logoutCount || 0}</Text>
-                    </View>
-                </View>
-
-                <View style={styles.sessionCountsRow}>
-                    <View style={styles.sessionCountPill}>
-                        <Text style={styles.sessionCountLabel}>⏱️ Screen Time:</Text>
-                        <Text style={[styles.sessionCountValue, { color: "#34d399" }]}>{formatScreenTime(item.screenTimeSeconds)}</Text>
-                    </View>
-                    <View style={styles.sessionCountPill}>
-                        <Text style={styles.sessionCountLabel}>📅 Today Time:</Text>
-                        <Text style={[styles.sessionCountValue, { color: "#a78bfa" }]}>{formatScreenTime(item.todayScreenTimeSeconds)}</Text>
-                    </View>
-                </View>
-                {(item.lastSessionSeconds > 0 || item.currentScreen) && (
-                    <Text style={[styles.sessionInfoText, { marginTop: 4 }]}>
-                        📱 Screen:{" "}
-                        <Text style={styles.sessionInfoValue}>{item.currentScreen || "N/A"}</Text>
-                        {item.lastSessionSeconds > 0 ? (
-                            <Text style={styles.sessionInfoText}>
-                                {"  •  Last Session: "}
-                                <Text style={styles.sessionInfoValue}>{formatScreenTime(item.lastSessionSeconds)}</Text>
-                            </Text>
-                        ) : null}
-                    </Text>
-                )}
-
-                {(item.isDeviceBlocked || item.phoneMultipleTryCount > 0) && (
-                    <View style={styles.blockedAlertBox}>
-                        <View style={styles.blockedAlertRow}>
-                            <Text style={styles.blockedAlertText}>
-                                {item.isDeviceBlocked
-                                    ? `🚫 Blocked (${item.phoneMultipleTryCount} tries)`
-                                    : `⚠️ Multi-number tries: ${item.phoneMultipleTryCount}/3`}
-                            </Text>
-                            <TouchableOpacity
-                                style={styles.unblockMiniBtn}
-                                onPress={() => handleUnblockDevice(item)}
-                            >
-                                <Text style={styles.unblockMiniText}>🔓 Unblock</Text>
-                            </TouchableOpacity>
-                        </View>
-                        {item.lastBlockedReason ? (
-                            <Text style={styles.blockedMetaText}>Reason: {item.lastBlockedReason}</Text>
-                        ) : null}
-                        {item.lastAttemptMobile ? (
-                            <Text style={styles.blockedMetaText}>Last Attempted Number: {item.lastAttemptMobile}</Text>
-                        ) : null}
-                        {item.blockedUntilMs > Date.now() ? (
-                            <Text style={styles.blockedMetaText}>
-                                Blocked Until: {formatReadableDateTime(item.blockedUntilMs)}
-                            </Text>
-                        ) : null}
-                    </View>
-                )}
-                {item.isDuplicate && (
-                    <View>
-                        <Text style={styles.duplicateReasonText}>
-                            🔁 {item.duplicateReason || "Duplicate account"}
-                        </Text>
-                        {item.duplicateOf ? (
-                            <Text style={styles.duplicatePrimaryRef}>
-                                Main Account ID: {item.duplicateOf}
-                            </Text>
-                        ) : null}
-                    </View>
-                )}
-            </View>
-
-            {/* 🛡️ Fraud Check & Withdrawal History Summary Card */}
-            <View style={styles.fraudSummaryBox}>
-                <View style={styles.fraudHeaderRow}>
-                    <View style={{ flexDirection: "row", alignItems: "center" }}>
-                        <MaterialCommunityIcons name="shield-search" size={17} color="#38bdf8" style={{ marginRight: 6 }} />
-                        <Text style={styles.fraudTitle}>Fraud Check & Withdrawals</Text>
-                    </View>
-                    {item.withdrawStats?.pending > 0 && (
-                        <View style={styles.pendingBadge}>
-                            <Text style={styles.pendingBadgeText}>{item.withdrawStats.pending} PENDING</Text>
-                        </View>
-                    )}
-                </View>
-
-                <View style={styles.fraudGrid}>
-                    <View style={styles.fraudGridItem}>
-                        <Text style={styles.fraudGridLabel}>Total Req</Text>
-                        <Text style={styles.fraudGridValue}>{item.withdrawStats?.total || 0}</Text>
-                    </View>
-                    <View style={styles.fraudGridItem}>
-                        <Text style={styles.fraudGridLabel}>Paid</Text>
-                        <Text style={[styles.fraudGridValue, { color: "#10b981" }]}>{item.withdrawStats?.paid || 0}</Text>
-                    </View>
-                    <View style={styles.fraudGridItem}>
-                        <Text style={styles.fraudGridLabel}>Pending</Text>
-                        <Text style={[styles.fraudGridValue, { color: item.withdrawStats?.pending > 0 ? "#f59e0b" : "#94a3b8" }]}>
-                            {item.withdrawStats?.pending || 0}
-                        </Text>
-                    </View>
-                    <View style={styles.fraudGridItem}>
-                        <Text style={styles.fraudGridLabel}>Coins Paid</Text>
-                        <Text style={[styles.fraudGridValue, { color: "#38bdf8" }]}>{item.withdrawStats?.totalPaidCoins || 0}</Text>
-                    </View>
-                </View>
-
-                {/* Risk Alerts */}
-                {item.withdrawStats?.multiUpiCount > 1 && (
-                    <View style={styles.fraudAlertBadge}>
-                        <MaterialCommunityIcons name="alert-decagram" size={15} color="#ef4444" style={{ marginRight: 6 }} />
-                        <Text style={styles.fraudAlertText}>
-                            High Risk: User used {item.withdrawStats.multiUpiCount} different UPI/Payout accounts!
-                        </Text>
-                    </View>
-                )}
-
-                {/* 🪙 Coin Earnings Breakdown (How He Got Coins) */}
-                <View style={styles.coinEarningsSummaryBox}>
-                    <View style={styles.coinEarningsHeader}>
-                        <View style={{ flexDirection: "row", alignItems: "center" }}>
-                            <Text style={{ fontSize: 13, marginRight: 5 }}>💰</Text>
-                            <Text style={styles.coinEarningsTitle}>How He Got Coins</Text>
-                        </View>
-                        <Text style={styles.totalEarnedLabel}>
-                            Total Earned: <Text style={{ color: "#10b981", fontWeight: "bold" }}>🪙 {item.coinStats?.totalEarnedCoins || 0}</Text>
-                        </Text>
-                    </View>
-
-                    <View style={styles.coinGrid}>
-                        {/* 📺 Full Watch Video Ads */}
-                        <View style={[styles.coinGridItem, { borderColor: "rgba(56, 189, 248, 0.45)", backgroundColor: "rgba(14, 165, 233, 0.08)" }]}>
-                            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
-                                <Text style={{ fontSize: 12, marginRight: 3 }}>📺</Text>
-                                <Text style={[styles.coinGridLabel, { color: "#38bdf8", fontWeight: "bold" }]}>Watch Ads</Text>
-                            </View>
-                            <Text style={[styles.coinGridValue, { color: "#38bdf8" }]}>
-                                {item.coinStats?.watchCoins || 0}
-                            </Text>
-                            <Text style={styles.coinGridSub}>
-                                {item.coinStats?.watchCount || 0} ads
-                            </Text>
-                        </View>
-
-                        {/* 🎁 Daily Bonus Spin */}
-                        <View style={styles.coinGridItem}>
-                            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
-                                <Text style={{ fontSize: 12, marginRight: 3 }}>🎁</Text>
-                                <Text style={styles.coinGridLabel}>Daily Spin</Text>
-                            </View>
-                            <Text style={[styles.coinGridValue, { color: "#f59e0b" }]}>
-                                {item.coinStats?.dailyBonusCoins || 0}
-                            </Text>
-                            <Text style={styles.coinGridSub}>
-                                {item.coinStats?.dailyBonusCount || 0} spins
-                            </Text>
-                        </View>
-
-                        {/* 🧠 Quiz Trivia (+2 Reward / -1 Penalty) */}
-                        <View style={styles.coinGridItem}>
-                            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
-                                <Text style={{ fontSize: 12, marginRight: 3 }}>🧠</Text>
-                                <Text style={styles.coinGridLabel}>Quiz Net</Text>
-                            </View>
-                            <Text style={[styles.coinGridValue, { color: (item.coinStats?.quizCoins || 0) < 0 ? "#ef4444" : "#a855f7" }]}>
-                                {item.coinStats?.quizCoins || 0}
-                            </Text>
-                            <Text style={styles.coinGridSub}>
-                                +{item.coinStats?.quizRewardCoins || 0} ({item.coinStats?.quizRewardCount || 0}) / -{item.coinStats?.quizPenaltyCoins || 0} ({item.coinStats?.quizPenaltyCount || 0})
-                            </Text>
-                        </View>
-
-                        {/* 💼 Current Wallet Balance */}
-                        <View style={styles.coinGridItem}>
-                            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
-                                <Text style={{ fontSize: 12, marginRight: 3 }}>💼</Text>
-                                <Text style={styles.coinGridLabel}>Balance</Text>
-                            </View>
-                            <Text style={[styles.coinGridValue, { color: "#22c55e" }]}>
-                                {item.walletBalance || 0}
-                            </Text>
-                            <Text style={styles.coinGridSub}>
-                                in wallet
-                            </Text>
-                        </View>
-                    </View>
-
-                    {item.coinStats?.gameCoins > 0 && (
-                        <View style={[styles.adminAddedBanner, { borderColor: "rgba(236, 72, 153, 0.35)", backgroundColor: "rgba(236, 72, 153, 0.1)" }]}>
-                            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
-                                <Text style={{ fontSize: 13, marginRight: 5 }}>🎮</Text>
-                                <Text style={[styles.adminAddedTitle, { color: "#f472b6" }]}>
-                                    Play Games ({item.coinStats.gameCount || 0} completed)
-                                </Text>
-                            </View>
-                            <Text style={[styles.adminAddedValue, { color: "#f472b6" }]}>+{item.coinStats.gameCoins} 🪙</Text>
-                        </View>
-                    )}
-
-                    {item.coinStats?.adminCoins > 0 && (
-                        <View style={styles.adminAddedBanner}>
-                            <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
-                                <Text style={{ fontSize: 13, marginRight: 5 }}>👑</Text>
-                                <View style={{ flex: 1 }}>
-                                    <Text style={styles.adminAddedTitle}>Admin Added Coins</Text>
-                                    {item.coinStats?.lastAdminEditAt ? (
-                                        <Text style={styles.adminAddedSub}>
-                                            Last added: {formatActivityDisplay(item.coinStats.lastAdminEditAt)}
-                                        </Text>
-                                    ) : null}
-                                </View>
-                            </View>
-                            <Text style={styles.adminAddedValue}>+{item.coinStats.adminCoins} 🪙</Text>
-                        </View>
-                    )}
-                </View>
-
+            {/* 3. Compact Action Row: View User + Direct Message + Edit Coins + Delete */}
+            <View style={styles.userCardActionRow}>
                 <TouchableOpacity
-                    style={styles.viewHistoryBtn}
-                    onPress={() => setSelectedUserForFraud(item)}
+                    style={styles.viewUserBtn}
+                    onPress={() => handleViewUser(item)}
                     activeOpacity={0.8}
                 >
-                    <MaterialCommunityIcons name="shield-search" size={16} color="#38bdf8" style={{ marginRight: 6 }} />
-                    <Text style={styles.viewHistoryBtnText}>
-                        View Full Audit (Watch Coins & Withdrawals)
-                    </Text>
+                    <MaterialCommunityIcons name="account-details-outline" size={16} color="#38bdf8" style={{ marginRight: 4 }} />
+                    <Text style={styles.viewUserBtnText}>View</Text>
                 </TouchableOpacity>
-            </View>
 
-            <View style={styles.divider} />
-
-            {/* 3. Balanced Action Row: Direct Message + Edit Coins + Delete */}
-            <View style={styles.userCardActionRow}>
                 <TouchableOpacity
                     style={styles.chatUserBtn}
                     onPress={() => handleChatWithUser(item)}
                     activeOpacity={0.8}
                 >
-                    <MaterialCommunityIcons name="chat-processing-outline" size={17} color="#fff" style={{ marginRight: 6 }} />
-                    <Text style={styles.chatUserBtnText}>Direct Message</Text>
+                    <MaterialCommunityIcons name="chat-processing-outline" size={16} color="#fff" style={{ marginRight: 4 }} />
+                    <Text style={styles.chatUserBtnText} numberOfLines={1}>Message</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -2268,7 +1858,7 @@ export default function AdminPanelScreen({ navigation }) {
                     onPress={() => handleDeleteUser(item)}
                     activeOpacity={0.8}
                 >
-                    <MaterialCommunityIcons name="trash-can-outline" size={16} color="#ef4444" style={{ marginRight: 4 }} />
+                    <MaterialCommunityIcons name="trash-can-outline" size={15} color="#ef4444" style={{ marginRight: 3 }} />
                     <Text style={styles.deleteUserBtnText}>Del</Text>
                 </TouchableOpacity>
             </View>
@@ -2310,6 +1900,11 @@ export default function AdminPanelScreen({ navigation }) {
             <View style={styles.cardRow}>
                 <View style={{ flex: 1 }}>
                     <Text style={styles.name}>{item.userName || "Unknown User"}</Text>
+                    {item.userContact ? (
+                        <Text style={[styles.detail, { color: "#94a3b8", fontSize: 11, marginTop: 2 }]} numberOfLines={1}>
+                            {item.userContact}
+                        </Text>
+                    ) : null}
                     <Text style={[styles.detail, { marginTop: 4 }]} numberOfLines={1}>
                         {item.lastMessage || "No messages yet"}
                     </Text>
@@ -3207,13 +2802,25 @@ export default function AdminPanelScreen({ navigation }) {
                 {/* ACTIONS */}
                 <TouchableOpacity
                     style={[styles.saveQuizBtn, { backgroundColor: "#2563eb" }]}
-                    onPress={handleSaveVersionConfig}
-                    disabled={versionSaving}
+                    onPress={() => handleSaveVersionConfig(false)}
+                    disabled={versionSaving || pushUpdateSending}
                 >
                     {versionSaving ? (
                         <ActivityIndicator size="small" color="#fff" />
                     ) : (
-                        <Text style={styles.saveQuizBtnText}>💾 Publish Version Rules to Firebase</Text>
+                        <Text style={styles.saveQuizBtnText}>💾 Save & Publish Version Rules</Text>
+                    )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                    style={[styles.saveQuizBtn, { backgroundColor: "#dc2626", marginTop: 10 }]}
+                    onPress={() => handleSaveVersionConfig(true)}
+                    disabled={versionSaving || pushUpdateSending}
+                >
+                    {pushUpdateSending ? (
+                        <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                        <Text style={styles.saveQuizBtnText}>🚀 Publish & Send Update Push to All Users</Text>
                     )}
                 </TouchableOpacity>
 
@@ -4078,54 +3685,74 @@ const styles = StyleSheet.create({
     userCardActionRow: {
         flexDirection: "row",
         alignItems: "center",
-        gap: 8,
+        gap: 6,
         marginTop: 4,
     },
+    viewUserBtn: {
+        flex: 1.05,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: "#0f172a",
+        borderWidth: 1,
+        borderColor: "#38bdf8",
+        paddingVertical: 9,
+        paddingHorizontal: 6,
+        borderRadius: 8,
+    },
+    viewUserBtnText: {
+        color: "#38bdf8",
+        fontWeight: "bold",
+        fontSize: 12,
+    },
     chatUserBtn: {
-        flex: 2,
+        flex: 1.35,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: "#2563eb",
-        paddingVertical: 10,
+        paddingVertical: 9,
+        paddingHorizontal: 6,
         borderRadius: 8,
     },
     chatUserBtnText: {
         color: "#fff",
         fontWeight: "bold",
-        fontSize: 13,
+        fontSize: 12,
     },
     editCoinsBtn: {
-        flex: 1.2,
+        flex: 0.95,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: "#0f172a",
         borderWidth: 1,
         borderColor: "#f59e0b",
-        paddingVertical: 10,
+        paddingVertical: 9,
+        paddingHorizontal: 6,
         borderRadius: 8,
     },
     editCoinsBtnText: {
         color: "#f59e0b",
         fontWeight: "bold",
-        fontSize: 13,
+        fontSize: 12,
     },
     deleteUserBtn: {
-        flex: 0.9,
+        flex: 0.85,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: "#450a0a",
         borderWidth: 1,
         borderColor: "#ef4444",
-        paddingVertical: 10,
+        paddingVertical: 9,
+        paddingHorizontal: 6,
         borderRadius: 8,
     },
     deleteUserBtnText: {
         color: "#ef4444",
         fontWeight: "bold",
-        fontSize: 13,
+        fontSize: 12,
     },
 
     actionRow: { flexDirection: "row", marginTop: 15, gap: 10, alignItems: 'center' },

@@ -1,9 +1,10 @@
 import { getDatabase, ref, onValue, update } from "@react-native-firebase/database";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { supabase } from "../config/supabase";
 
 /**
- * Resolves the persistent chat user ID (Supabase Auth UUID with DeviceId fallback)
+ * Resolves the strictly authenticated chat user ID (Supabase Auth UUID).
+ * Never falls back to shared Device ID or stale AsyncStorage USER_PROFILE
+ * so chat messages can never leak across accounts on the same device.
  */
 export const getChatUserId = async () => {
     try {
@@ -13,46 +14,52 @@ export const getChatUserId = async () => {
         const { data: { user } } = await supabase.auth.getUser();
         if (user?.id) return user.id;
 
-        // Fallback to AsyncStorage cached profile
-        const cached = await AsyncStorage.getItem("USER_PROFILE");
-        if (cached) {
-            const parsed = JSON.parse(cached);
-            if (parsed?.id) return parsed.id;
-        }
-
-        // Fallback to unique device ID
-        const DeviceInfo = require("react-native-device-info").default;
-        return await DeviceInfo.getUniqueId();
+        return null;
     } catch (e) {
         console.log("Error getting chat user id:", e);
-        try {
-            const DeviceInfo = require("react-native-device-info").default;
-            return await DeviceInfo.getUniqueId();
-        } catch {
-            return null;
-        }
+        return null;
     }
 };
 
 /**
  * Subscribes to support chat metadata for unread messages from admin
- * Automatically re-evaluates when user signs in or restores session
+ * Automatically re-evaluates when user signs in, switches account, or signs out.
  */
 export const subscribeToSupportChat = (onUpdate) => {
     let currentUserId = null;
     let unsubscribeFirebase = null;
     let isDisposed = false;
 
-    const attachFirebaseListener = (userId) => {
-        if (!userId || isDisposed) return;
-        if (currentUserId === userId && unsubscribeFirebase) return; // already listening
-
-        // Clean up previous listener
+    const cleanupListener = () => {
         if (unsubscribeFirebase) {
-            unsubscribeFirebase();
+            try {
+                unsubscribeFirebase();
+            } catch (_) {}
             unsubscribeFirebase = null;
         }
+        currentUserId = null;
+    };
 
+    const emitEmpty = () => {
+        onUpdate({
+            hasUnread: false,
+            lastMessage: "",
+            lastTimestamp: 0,
+            userName: "",
+            raw: null,
+        });
+    };
+
+    const attachFirebaseListener = (userId) => {
+        if (isDisposed) return;
+        if (!userId) {
+            cleanupListener();
+            emitEmpty();
+            return;
+        }
+        if (currentUserId === userId && unsubscribeFirebase) return; // already listening
+
+        cleanupListener();
         currentUserId = userId;
         const db = getDatabase();
         const chatRef = ref(db, `/chats/${userId}/metadata`);
@@ -69,27 +76,25 @@ export const subscribeToSupportChat = (onUpdate) => {
                     raw: meta,
                 });
             } else {
-                onUpdate({
-                    hasUnread: false,
-                    lastMessage: "",
-                    lastTimestamp: 0,
-                    userName: "",
-                    raw: null,
-                });
+                emitEmpty();
             }
         });
     };
 
     // 1. Initial resolution
     getChatUserId().then((id) => {
-        if (id && !isDisposed) attachFirebaseListener(id);
+        if (!isDisposed) attachFirebaseListener(id);
     });
 
-    // 2. React to auth state changes (e.g. user logs in, tokens refresh)
+    // 2. React to auth state changes (login, logout, account switch)
     const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
-        if (session?.user?.id && !isDisposed) {
-            attachFirebaseListener(session.user.id);
+        if (isDisposed) return;
+        if (event === "SIGNED_OUT" || !session?.user?.id) {
+            cleanupListener();
+            emitEmpty();
+            return;
         }
+        attachFirebaseListener(session.user.id);
     });
 
     return () => {
@@ -97,9 +102,7 @@ export const subscribeToSupportChat = (onUpdate) => {
         if (authSub?.subscription) {
             authSub.subscription.unsubscribe();
         }
-        if (unsubscribeFirebase) {
-            unsubscribeFirebase();
-        }
+        cleanupListener();
     };
 };
 
@@ -120,4 +123,3 @@ export const markChatAsRead = async (userId) => {
         console.log("Error marking chat as read:", e);
     }
 };
-

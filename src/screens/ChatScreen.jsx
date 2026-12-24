@@ -17,9 +17,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { launchImageLibrary } from "react-native-image-picker";
 import database from "@react-native-firebase/database";
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from "@env";
 import { supabase } from "../config/supabase";
+import { isAdminEmail } from "../config/adminConfig";
 import { markChatAsRead, getChatUserId } from "../services/chatService";
 import { registerUserPushToken, sendChatPushNotification } from "../services/pushNotificationService";
+import { recordUserActivity } from "../services/userActivityService";
 import { ChatLinkCard, LinkedChatText } from "../components/ChatLinkComponents";
 import {
     ChatMessageActionsModal,
@@ -56,10 +59,112 @@ export default function ChatScreen({ navigation }) {
 
     const recordTimerRef = useRef(null);
     const flatListRef = useRef();
+    const activeChatRef = useRef(null);
+    const activeChatHandlerRef = useRef(null);
+
+    const detachChatListener = () => {
+        if (activeChatRef.current && activeChatHandlerRef.current) {
+            try {
+                activeChatRef.current.off("value", activeChatHandlerRef.current);
+            } catch (_) {}
+        }
+        activeChatRef.current = null;
+        activeChatHandlerRef.current = null;
+    };
+
+    const resolveSenderDisplayName = async (targetUid) => {
+        try {
+            const { data: sessData } = await supabase.auth.getSession();
+            const authUser =
+                sessData?.session?.user?.id === targetUid
+                    ? sessData.session.user
+                    : (await supabase.auth.getUser()).data?.user;
+
+            const { data: prof } = await supabase
+                .from("profiles")
+                .select("display_name, mobile, phone, email")
+                .eq("id", targetUid)
+                .maybeSingle();
+
+            const rawName = prof?.display_name || authUser?.user_metadata?.display_name || "";
+            const rawPhone = prof?.mobile || prof?.phone || authUser?.phone || "";
+            const rawEmail = prof?.email || authUser?.email || "";
+            const isSyntheticPhoneEmail = /^phone\.\d+@coinvault\.com$/i.test(rawEmail);
+
+            if (rawName && !isAdminEmail(rawName)) return rawName;
+            if (rawPhone) return rawPhone;
+            if (rawEmail && !isSyntheticPhoneEmail && !isAdminEmail(rawEmail)) return rawEmail;
+            return `User ${String(targetUid).slice(0, 6)}`;
+        } catch (_) {
+            return `User ${String(targetUid || "").slice(0, 6)}`;
+        }
+    };
 
     useEffect(() => {
-        setupChat();
+        let isMounted = true;
+
+        const bindForCurrentUser = async (explicitUid = null) => {
+            const currentId = explicitUid || (await getChatUserId());
+            if (!isMounted) return;
+
+            if (!currentId) {
+                detachChatListener();
+                setUserId(null);
+                setMessages([]);
+                setLoading(false);
+                navigation.goBack();
+                return;
+            }
+
+            setUserId((prevId) => {
+                if (prevId && prevId !== currentId) {
+                    setMessages([]);
+                }
+                return currentId;
+            });
+
+            detachChatListener();
+            registerUserPushToken(currentId).catch(() => {});
+
+            const chatRef = database().ref(`/chats/${currentId}/messages`);
+            markChatAsRead(currentId);
+
+            const onValueHandler = (snapshot) => {
+                if (!isMounted) return;
+                if (snapshot.exists()) {
+                    const data = snapshot.val();
+                    const msgList = Object.keys(data)
+                        .map((key) => ({ id: key, ...data[key] }))
+                        .sort((a, b) => a.timestamp - b.timestamp);
+                    setMessages(msgList);
+                } else {
+                    setMessages([]);
+                }
+                setLoading(false);
+            };
+
+            activeChatRef.current = chatRef;
+            activeChatHandlerRef.current = onValueHandler;
+            chatRef.on("value", onValueHandler);
+        };
+
+        bindForCurrentUser();
+
+        const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+            if (!isMounted) return;
+            if (event === "SIGNED_OUT" || !session?.user?.id) {
+                detachChatListener();
+                setMessages([]);
+                setUserId(null);
+                return;
+            }
+            bindForCurrentUser(session.user.id);
+        });
+
         return () => {
+            isMounted = false;
+            authSub?.subscription?.unsubscribe?.();
+            detachChatListener();
             stopVoiceAudio();
             if (recordTimerRef.current) clearInterval(recordTimerRef.current);
         };
@@ -78,50 +183,22 @@ export default function ChatScreen({ navigation }) {
         }
     }, [isRecording]);
 
-    const setupChat = async () => {
-        try {
-            const currentId = await getChatUserId();
-            if (!currentId) {
-                navigation.goBack();
-                return;
-            }
-            setUserId(currentId);
-            registerUserPushToken(currentId).catch(() => {});
-
-            const chatRef = database().ref(`/chats/${currentId}/messages`);
-
-            // Mark as read when user opens the chat
-            markChatAsRead(currentId);
-
-            // Listen for messages
-            chatRef.on("value", (snapshot) => {
-                if (snapshot.exists()) {
-                    const data = snapshot.val();
-                    const msgList = Object.keys(data).map(key => ({
-                        id: key,
-                        ...data[key]
-                    })).sort((a, b) => a.timestamp - b.timestamp);
-                    setMessages(msgList);
-                } else {
-                    setMessages([]);
-                }
-                setLoading(false);
-            });
-
-            return () => chatRef.off();
-        } catch (error) {
-            console.error("Chat Setup Error:", error);
-            setLoading(false);
-        }
-    };
-
     const sendMessage = async (type = "text", content = "", duration = 0) => {
-        if (!userId) return;
+        const activeUid = await getChatUserId();
+        if (!activeUid) {
+            Alert.alert("Session Expired", "Please sign in again to message support.");
+            return;
+        }
+        if (activeUid !== userId) {
+            setUserId(activeUid);
+        }
         if (type === "text" && !content.trim()) return;
 
+        const nowMs = Date.now();
         const newMessage = {
             sender: "user",
-            timestamp: Date.now(),
+            senderId: activeUid,
+            timestamp: nowMs,
             type: type, // 'text', 'image', or 'audio'
             ...(replyingTo ? { replyTo: replyingTo } : {}),
         };
@@ -139,38 +216,67 @@ export default function ChatScreen({ navigation }) {
             return;
         }
 
+        const summary =
+            type === "image"
+                ? "📷 Image"
+                : type === "audio"
+                    ? "🎤 Voice Message"
+                    : content.trim();
+        const senderName = await resolveSenderDisplayName(activeUid);
+
         try {
-            await database().ref(`/chats/${userId}/messages`).push(newMessage);
-
-            // Update last message and status for admin view
-            const summary =
-                type === "image"
-                    ? "📷 Image"
-                    : type === "audio"
-                        ? "🎤 Voice Message"
-                        : content.trim();
-            let senderName = "User";
+            let directWriteSucceeded = false;
             try {
-                const { data: authData } = await supabase.auth.getUser();
-                senderName = authData?.user?.user_metadata?.display_name || authData?.user?.email || authData?.user?.phone || "User";
-            } catch (_) {}
+                await database().ref(`/chats/${activeUid}/messages`).push(newMessage);
+                await database().ref(`/chats/${activeUid}/metadata`).update({
+                    lastMessage: summary,
+                    lastTimestamp: nowMs,
+                    unreadByAdmin: true,
+                    userName: senderName,
+                    userId: activeUid,
+                });
+                directWriteSucceeded = true;
+            } catch (rtdbErr) {
+                console.warn("Direct chat write note, trying authenticated Edge relay:", rtdbErr?.message);
+            }
 
-            await database().ref(`/chats/${userId}/metadata`).update({
-                lastMessage: summary,
-                lastTimestamp: Date.now(),
-                unreadByAdmin: true,
-                userName: senderName,
-            });
-
-            sendChatPushNotification({
-                target: "admin",
-                userId,
-                userName: senderName,
-                message: summary,
-            }).catch(() => {});
+            if (directWriteSucceeded) {
+                sendChatPushNotification({
+                    target: "admin",
+                    userId: activeUid,
+                    userName: senderName,
+                    message: summary,
+                }).catch(() => {});
+            } else {
+                const { data: sessData } = await supabase.auth.getSession();
+                const accessToken = sessData?.session?.access_token;
+                if (!accessToken) {
+                    throw new Error("Missing authentication session");
+                }
+                const edgeUrl = `${String(SUPABASE_URL || "https://uwpnfnwqluxhzlnewcgp.supabase.co").replace(/\/+$/, "")}/functions/v1/send-chat-push`;
+                const relayRes = await fetch(edgeUrl, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        Authorization: `Bearer ${accessToken}`,
+                        ...(SUPABASE_ANON_KEY ? { apikey: SUPABASE_ANON_KEY } : {}),
+                    },
+                    body: JSON.stringify({
+                        action: "send_user_chat_message",
+                        userName: senderName,
+                        summary,
+                        message: newMessage,
+                    }),
+                });
+                const relayJson = await relayRes.json().catch(() => ({}));
+                if (!relayRes.ok || !relayJson?.saved) {
+                    throw new Error(relayJson?.error || `HTTP ${relayRes.status}`);
+                }
+            }
 
             if (type === "text") setInputText("");
             if (replyingTo) setReplyingTo(null);
+            recordUserActivity("CHAT_MESSAGE_SENT", "Sent Message to Support", `${type}: ${summary.slice(0, 80)}`, { screen: "Chat" });
         } catch (error) {
             Alert.alert("Error", "Failed to send message: " + (error?.message || "Unknown error"));
         }
@@ -478,6 +584,7 @@ export default function ChatScreen({ navigation }) {
                             multiline
                         />
                         <TouchableOpacity
+                            testID="chat-send-button"
                             style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
                             onPress={() => sendMessage("text", inputText)}
                             disabled={!inputText.trim()}
